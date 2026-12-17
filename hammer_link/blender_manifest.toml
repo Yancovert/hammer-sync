@@ -1,0 +1,10 @@
+schema_version = "1.0.0"
+id = "hammer_link"
+version = "0.7.0"
+name = "Hammer Link (Prop Bases)"
+tagline = "Import Source VMFs and live-sync Blender props and entities to Hammer++"
+maintainer = "ruthHS, Yancovert"
+type = "add-on"
+blender_version_min = "3.6.0"
+license = ["SPDX:AGPL-3.0-or-later"]
+tags = ["Import-Export", "Game Engine"]

@@ -1,0 +1,9 @@
+# Changelog
+
+## 0.7.0 (2026-12-17)
+
+- Split add-on into `hammer_link/` package with `blender_manifest.toml`.
+- Added Linux Wine/Proton live relay (`bridge/hammer_bridge.c` + `/proc` prefix detection) and Wine path translation for `VTFCmd.exe`, `studiomdl.exe`, and `vbsp`/`vvis`/`vrad`.
+- Added debounced auto-live sync (`depsgraph_update_post`), entity deletion (`entity_delete`), light/entity tagging, uncompiled `.mdl` protection, temp work-folder fallback, and one-click Compile & Sync.
+- Added Brush Blockout live `func_instance` export (`hl_brush`), two-way `.vmf` file watcher, and FGD entity/keyvalue UI (`tf.fgd` + `hammerplusplus_fgd.fgd`).
+- Added unit tests, headless Blender smoke tests, build/compile scripts, git hooks, and GitHub Actions CI/release workflows.

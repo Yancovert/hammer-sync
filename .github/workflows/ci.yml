@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main, development]
+  pull_request:
+    branches: [main, development]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    env:
+      BLENDER_VER: "4.5.18"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install MinGW-w64 & Wine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libxrender1 libxi6 libxkbcommon0 libgl1 libegl1 libsm6
+
+      - name: Cache Blender ${{ env.BLENDER_VER }}
+        id: blender-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-ci
+          key: blender-${{ env.BLENDER_VER }}-linux-x64
+
+      - name: Download Blender ${{ env.BLENDER_VER }}
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/blender-ci
+          curl -fsSL "https://download.blender.org/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz
+          tar -xf /tmp/blender.tar.xz -C ~/blender-ci --strip-components=1
+          rm -f /tmp/blender.tar.xz
+
+      - name: Build bridge, check versions, and package zip
+        run: |
+          echo "$HOME/blender-ci" >> "$GITHUB_PATH"
+          python3 scripts/build.py --check --zip
+
+      - name: Run unit and Blender smoke tests
+        run: |
+          python3 scripts/test.py
+
+      - name: Upload add-on zip artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: hammer_link-zip
+          path: dist/hammer_link-*.zip
+
+      - name: Notify Discord on CI result
+        if: always()
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: python3 scripts/notify_discord.py --kind ci --status "${{ job.status }}"

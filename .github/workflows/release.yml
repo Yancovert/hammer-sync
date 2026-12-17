@@ -1,0 +1,101 @@
+name: Release Add-on
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Optional tag override (defaults to v<current_version>)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      BLENDER_VER: "4.5.18"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install MinGW-w64 & Blender runtime libs
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 libxrender1 libxi6 libxkbcommon0 libgl1 libegl1 libsm6
+
+      - name: Cache Blender ${{ env.BLENDER_VER }}
+        id: blender-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/blender-ci
+          key: blender-${{ env.BLENDER_VER }}-linux-x64
+
+      - name: Download Blender ${{ env.BLENDER_VER }}
+        if: steps.blender-cache.outputs.cache-hit != 'true'
+        run: |
+          mkdir -p ~/blender-ci
+          curl -fsSL "https://download.blender.org/release/Blender4.5/blender-${BLENDER_VER}-linux-x64.tar.xz" -o /tmp/blender.tar.xz
+          tar -xf /tmp/blender.tar.xz -C ~/blender-ci --strip-components=1
+          rm -f /tmp/blender.tar.xz
+
+      - name: Verify version, build zip, and run tests
+        id: meta
+        run: |
+          echo "$HOME/blender-ci" >> "$GITHUB_PATH"
+          VERSION="$(python3 scripts/bump_version.py)"
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${{ inputs.tag }}" ]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="v${VERSION}"
+          fi
+          python3 scripts/bump_version.py --verify-tag "$TAG"
+          python3 scripts/build.py --check --zip
+          python3 scripts/test.py
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          if [[ "$TAG" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Extract changelog notes
+        run: |
+          python3 - "${{ steps.meta.outputs.version }}" > /tmp/release_notes.md <<'PY'
+          import re, sys
+          ver = sys.argv[1]
+          text = open("CHANGELOG.md", encoding="utf-8").read()
+          m = re.search(rf"^##\s+{re.escape(ver)}\b[^\n]*\n(.*?)(?=^##\s+|\Z)", text, re.M | re.S)
+          print(m.group(1).strip() if m else f"Hammer Link {ver} release.")
+          PY
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: Hammer Link ${{ steps.meta.outputs.tag }}
+          body_path: /tmp/release_notes.md
+          prerelease: ${{ steps.meta.outputs.prerelease }}
+          files: |
+            dist/hammer_link-${{ steps.meta.outputs.version }}.zip
+
+      - name: Notify Discord on release
+        env:
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+        run: |
+          python3 scripts/notify_discord.py \
+            --kind release \
+            --tag "${{ steps.meta.outputs.tag }}" \
+            --version "${{ steps.meta.outputs.version }}" \
+            --zip-name "hammer_link-${{ steps.meta.outputs.version }}.zip" \
+            --notes-file /tmp/release_notes.md
