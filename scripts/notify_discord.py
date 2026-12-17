@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
-"""Post compact GitHub event, CI, and release cards to Discord using Components V2."""
+"""Post compact push, CI/CD check, and release cards to Discord using Components V2."""
 
 import argparse
 import json
 import os
-import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -76,10 +75,9 @@ def build_event_payload(event_name, event, env, kind="auto", status="", tag="", 
         state_lbl = "Passed" if ok else f"Failed ({status or 'unknown'})"
         lines = [
             f"### CI {state_lbl} - {repo}",
-            f"Branch: `{ref}` | Commit: `{sha}` | Triggered by `{actor}`",
+            f"Ref: `{ref}` | Commit: `{sha}` | Triggered by `{actor}`",
         ]
-        buttons = [("View Run", _run_url(env))]
-        return build_v2_payload(lines, buttons=buttons, accent_color=COLOR_GREEN if ok else COLOR_RED)
+        return build_v2_payload(lines, buttons=[("View Run", _run_url(env))], accent_color=COLOR_GREEN if ok else COLOR_RED)
 
     if kind == "release":
         rel_tag = tag or _short_ref(env.get("GITHUB_REF", ""))
@@ -121,51 +119,9 @@ def build_event_payload(event_name, event, env, kind="auto", status="", tag="", 
         ]
         return build_v2_payload(lines, buttons=[("View Diff", compare)], accent_color=COLOR_BLURPLE)
 
-    if event_name == "pull_request":
-        action = event.get("action", "updated")
-        pr = event.get("pull_request") or {}
-        merged = bool(pr.get("merged"))
-        state_lbl = "merged" if (action == "closed" and merged) else action
-        num = pr.get("number") or event.get("number", "?")
-        title = (pr.get("title") or "")[:120]
-        head = (pr.get("head") or {}).get("ref", "?")
-        base = (pr.get("base") or {}).get("ref", "?")
-        user = (pr.get("user") or {}).get("login") or env.get("GITHUB_ACTOR", "unknown")
-        url = pr.get("html_url") or repo_url
-        color = COLOR_GREEN if merged else (COLOR_RED if action == "closed" else COLOR_BLURPLE)
-        lines = [
-            f"### PR #{num} {state_lbl} - {repo}",
-            f"**{title}**",
-            f"`{head}` -> `{base}` by `{user}`",
-        ]
-        return build_v2_payload(lines, buttons=[("Open PR", url)], accent_color=color)
-
-    if event_name in ("issues", "issue_comment"):
-        action = event.get("action", "updated")
-        issue = event.get("issue") or {}
-        num = issue.get("number", "?")
-        title = (issue.get("title") or "")[:120]
-        if event_name == "issue_comment":
-            comment = event.get("comment") or {}
-            user = (comment.get("user") or {}).get("login", "unknown")
-            body = ((comment.get("body") or "").strip().splitlines() or [""])[0][:160]
-            url = comment.get("html_url") or issue.get("html_url") or repo_url
-            lines = [
-                f"### Comment on #{num} - {repo}",
-                f"**{title}** (`{user}`): {body}",
-            ]
-        else:
-            user = (issue.get("user") or {}).get("login", "unknown")
-            url = issue.get("html_url") or repo_url
-            lines = [
-                f"### Issue #{num} {action} - {repo}",
-                f"**{title}** by `{user}`",
-            ]
-        return build_v2_payload(lines, buttons=[("View Issue", url)], accent_color=COLOR_BLURPLE)
-
     return build_v2_payload(
-        [f"### GitHub Event `{event_name or kind}` - {repo}", f"Ref: `{_short_ref(env.get('GITHUB_REF', ''))}`"],
-        buttons=[("Repository", repo_url)],
+        [f"### CI Check `{event_name or kind}` - {repo}", f"Ref: `{_short_ref(env.get('GITHUB_REF', ''))}`"],
+        buttons=[("View Run", _run_url(env) or repo_url)],
     )
 
 
@@ -190,7 +146,7 @@ def send_webhook(webhook_url, payload):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Send GitHub event notification to Discord.")
+    parser = argparse.ArgumentParser(description="Send push/CI/release notifications to Discord.")
     parser.add_argument("--kind", default="auto", choices=("auto", "ci", "release"))
     parser.add_argument("--status", default="")
     parser.add_argument("--tag", default="")

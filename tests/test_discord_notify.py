@@ -12,7 +12,7 @@ class TestDiscordNotify(unittest.TestCase):
         self.assertIn("with_components=true", u2)
         self.assertNotIn("with_components=false", u2)
 
-    def test_push_pr_ci_release_use_components_v2(self):
+    def test_push_ci_release_use_components_v2(self):
         env = {
             "GITHUB_REPOSITORY": "ruthHS/hammer-porter",
             "GITHUB_SERVER_URL": "https://github.com",
@@ -31,28 +31,12 @@ class TestDiscordNotify(unittest.TestCase):
             },
             env,
         )
-        pr_payload = notify_discord.build_event_payload(
-            "pull_request",
-            {
-                "action": "closed",
-                "pull_request": {
-                    "number": 1,
-                    "merged": True,
-                    "title": "Add live Wine bridge and FGD UI",
-                    "head": {"ref": "development"},
-                    "base": {"ref": "main"},
-                    "user": {"login": "Yancovert"},
-                    "html_url": "https://github.com/ruthHS/hammer-porter/pull/1",
-                },
-            },
-            env,
-        )
         ci_payload = notify_discord.build_event_payload("workflow_run", {}, env, kind="ci", status="success")
         rel_payload = notify_discord.build_event_payload(
             "release", {}, env, kind="release", tag="v0.7.0", version="0.7.0", zip_name="hammer_link-0.7.0.zip", release_notes="- Initial modular release"
         )
 
-        for payload in (push_payload, pr_payload, ci_payload, rel_payload):
+        for payload in (push_payload, ci_payload, rel_payload):
             self.assertEqual(payload["flags"], 32768)
             self.assertNotIn("embeds", payload)
             self.assertNotIn("content", payload)
@@ -63,7 +47,7 @@ class TestDiscordNotify(unittest.TestCase):
             self.assertEqual(container["components"][1]["components"][0]["type"], 2)
             self.assertEqual(container["components"][1]["components"][0]["style"], 5)
 
-        self.assertIn("PR #1 merged", pr_payload["components"][0]["components"][0]["content"])
+        self.assertIn("Push to `development`", push_payload["components"][0]["components"][0]["content"])
         self.assertEqual(ci_payload["components"][0]["accent_color"], notify_discord.COLOR_GREEN)
         self.assertIn("hammer_link-0.7.0.zip", rel_payload["components"][0]["components"][0]["content"])
 
