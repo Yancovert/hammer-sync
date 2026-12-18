@@ -133,6 +133,21 @@ class TestExportAndBridge(unittest.TestCase):
             self.assertEqual(platform_paths.detect_tf2_dir(tf_dir), os.path.normpath(tf_dir))
             self.assertEqual(platform_paths.detect_studiomdl(tf_dir), mdl_exe)
 
+            vdf = os.path.join(tmp, "libraryfolders.vdf")
+            with open(vdf, "w", encoding="utf-8") as f:
+                f.write('"libraryfolders"\n{\n\t"0"\n\t{\n\t\t"path"\t\t"D:\\\\Games\\\\Steam"\n\t}\n}\n')
+            self.assertEqual(platform_paths.parse_library_folders(vdf), [r"D:\Games\Steam"])
+
+            vtf_dir = os.path.join(tmp, "VTFEdit")
+            os.makedirs(vtf_dir)
+            vtf_exe = os.path.join(vtf_dir, "VTFCmd.exe")
+            with open(vtf_exe, "wb") as f:
+                f.write(b"MZ")
+            with mock.patch.dict(os.environ, {"ProgramFiles": tmp}, clear=False):
+                with mock.patch.object(platform_paths.os.path, "expanduser", return_value=tmp):
+                    with mock.patch.object(platform_paths.shutil, "which", return_value=None):
+                        self.assertEqual(platform_paths.detect_vtfcmd(), vtf_exe)
+
     def test_semver_version_helpers(self):
         self.assertEqual(bump_version.compute_next((0, 7, 0), kind="patch"), (0, 7, 1))
         self.assertEqual(bump_version.compute_next((0, 7, 2), kind="minor"), (0, 8, 0))

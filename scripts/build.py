@@ -178,6 +178,31 @@ def install_into_blender(symlink=False, enable=True, blender_ver=""):
         print("Enabled hammer_link in Blender user preferences")
 
 
+def validate_extension_manifest():
+    blender = shutil.which("blender")
+    if not blender:
+        return
+    import tempfile
+
+    env = os.environ.copy()
+    with tempfile.TemporaryDirectory() as tmp:
+        env["BLENDER_USER_RESOURCES"] = tmp
+        proc = subprocess.run(
+            [blender, "--command", "extension", "validate", ADDON_DIR],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    if proc.returncode != 0:
+        out = (proc.stdout + "\n" + proc.stderr).strip()
+        # skip only when blender lacks extension cli (pre-4.2)
+        if "unknown argument" in out.lower() or "no module" in out.lower():
+            return
+        raise RuntimeError(f"Blender extension validation failed:\n{out}")
+    print("Blender extension manifest check passed")
+
+
 def main():
     parser = argparse.ArgumentParser(description="Build and install Hammer Link.")
     parser.add_argument("--check", action="store_true", help="Verify versions, syntax, case collisions, and compile bridge")
@@ -190,6 +215,7 @@ def main():
     version = read_versions()
     check_case_collisions()
     verify_syntax()
+    validate_extension_manifest()
     compile_bridge()
 
     if args.zip or (not args.check and not args.install and not args.symlink):

@@ -10,7 +10,7 @@ On Windows it talks to Hammer++ directly through `WM_COPYDATA`. On Linux it dete
 - [`main` build (`hammer_link-main.zip`)](https://github.com/Yancovert/hammer-sync/releases/download/main-build/hammer_link-main.zip)
 - [`indev` build (`hammer_link-indev.zip`)](https://github.com/Yancovert/hammer-sync/releases/download/indev/hammer_link-indev.zip)
 
-Install the downloaded `.zip` in Blender (`Edit > Preferences > Add-ons > Install from Disk`), then open `View3D > N > Hammer Link` and hit **Detect Tools**.
+Install `hammer_link.zip` from Releases (`Edit > Preferences > Add-ons > Install from Disk`, or drag and drop the `.zip` into Blender 4.2+), then open `View3D > N > Hammer Link` and hit **Detect Tools**.
 
 ## Local dev install
 
