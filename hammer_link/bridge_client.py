@@ -28,6 +28,58 @@ def _rounded_vec(values, digits=4):
     return tuple(round(float(v), digits) for v in values)
 
 
+def _quantize_vec(values):
+    """Snap coordinates to the exact 4-decimal text precision sent to Hammer++."""
+    return tuple(float(fmt_num(float(v))) for v in values)
+
+
+def _origin_lookup_candidates(origin):
+    """Yield exact origin plus +/-0.25 neighbor offsets on near-.5 axes.
+
+    hammer_dll.dll rounds entity coordinates half-away-from-zero to integers on
+    every lookup, while entity moves use float32 deltas that can drift across .5.
+    """
+    base = tuple(float(v) for v in origin)
+    ambiguous = []
+    for idx, val in enumerate(base):
+        frac = abs(val) - int(abs(val))
+        if abs(frac - 0.5) < 0.08:
+            ambiguous.append(idx)
+
+    yield base
+    if not ambiguous:
+        return
+
+    # limit combinatorial expansion to at most the 3 axes
+    shifts = [(-0.25, 0.25) if i in ambiguous else (0.0,) for i in range(3)]
+    for dx in shifts[0]:
+        for dy in shifts[1]:
+            for dz in shifts[2]:
+                if dx == 0.0 and dy == 0.0 and dz == 0.0:
+                    continue
+                yield (base[0] + dx, base[1] + dy, base[2] + dz)
+
+
+def _send_kv_with_fallback(sess, classname, lookup, key, value):
+    last_msg = "rejected"
+    for cand in _origin_lookup_candidates(lookup):
+        ok, msg = sess.send(format_kv_command(classname, cand, key, value))
+        if ok:
+            return True, msg, cand
+        last_msg = msg
+    return False, last_msg, lookup
+
+
+def _delete_with_fallback(sess, classname, origin):
+    last_msg = "rejected"
+    for cand in _origin_lookup_candidates(origin):
+        ok, msg = sess.send("entity_delete %s %s" % (classname, xyz_text(cand)))
+        if ok:
+            return True, msg
+        last_msg = msg
+    return False, last_msg
+
+
 def _bridge_exe_path():
     pkg_dir = os.path.dirname(os.path.abspath(__file__))
     exe = os.path.join(pkg_dir, "bin", "hammer_bridge.exe")
@@ -302,18 +354,21 @@ def apply_live_sync_batch(
             if len(saved_matches) == 1:
                 del_cls = saved_matches[0]["classname"] or del_cls
                 del_org = tuple(saved_matches[0]["origin"])
-            ok, msg = sess.send("entity_delete %s %s" % (del_cls, xyz_text(del_org)))
+            ok, msg = _delete_with_fallback(sess, del_cls, del_org)
             if ok:
                 new_registry.pop(prop_id, None)
                 deleted += 1
+            elif not saved_matches:
+                # entity is gone from both hammer++ memory and saved vmf; stop retrying dead id
+                new_registry.pop(prop_id, None)
             else:
                 errors.append("Delete failed for %s (%s)" % (prop_id[:8], msg))
 
         for ent in pending_entities:
             prop_id = ent["prop_id"]
             classname = ent["classname"]
-            org_now = tuple(float(v) for v in ent["origin"])
-            ang_now = tuple(float(v) for v in ent["angles"])
+            org_now = _quantize_vec(ent["origin"])
+            ang_now = _quantize_vec(ent["angles"])
             model = ent.get("model", "")
             extra_kv = dict(ent.get("extra_kv") or {})
             targetname = HL_PREFIX + prop_id
@@ -326,7 +381,6 @@ def apply_live_sync_batch(
             rec = new_registry.get(prop_id)
             saved_state = saved_matches[0] if saved_matches else None
 
-            # classname changes require deleting the old entity and recreating it
             if saved_state and saved_state["classname"] and saved_state["classname"] != classname:
                 errors.append(
                     "Class changed for %s (Hammer: %s, Blender: %s); save or delete in Hammer first"
@@ -337,11 +391,28 @@ def apply_live_sync_batch(
             if rec and rec.get("classname") and rec["classname"] != classname and not saved_state:
                 old_cls = rec["classname"]
                 old_org = tuple(rec["origin"])
-                ok, msg = sess.send("entity_delete %s %s" % (old_cls, xyz_text(old_org)))
-                if not ok:
-                    errors.append("Class swap delete failed for %s (%s)" % (ent.get("label", prop_id), msg))
-                    continue
+                _delete_with_fallback(sess, old_cls, old_org)
                 rec = None
+
+            def _create_entity_at_now():
+                ok_c, msg_c = sess.send("entity_create %s %s" % (classname, xyz_text(org_now)))
+                if not ok_c:
+                    return False, "Create rejected for %s (%s)" % (ent.get("label", prop_id), msg_c)
+                ok_t, msg_t = sess.send(format_kv_command(classname, org_now, "targetname", targetname))
+                if not ok_t:
+                    return False, "Could not assign targetname for %s (%s)" % (ent.get("label", prop_id), msg_t)
+                if model:
+                    ok_m, msg_m = sess.send(format_kv_command(classname, org_now, "model", model))
+                    if not ok_m:
+                        return False, "Model update rejected for %s (%s)" % (ent.get("label", prop_id), msg_m)
+                ok_a, msg_a = sess.send(format_kv_command(classname, org_now, "angles", xyz_text(ang_now)))
+                if not ok_a:
+                    return False, "Angle update rejected for %s (%s)" % (ent.get("label", prop_id), msg_a)
+                for k, v in extra_kv.items():
+                    ok_k, msg_k = sess.send(format_kv_command(classname, org_now, k, v))
+                    if not ok_k:
+                        return False, "Keyvalue %s rejected for %s (%s)" % (k, ent.get("label", prop_id), msg_k)
+                return True, ""
 
             if saved_state is not None:
                 locator = tuple(saved_state["origin"])
@@ -354,41 +425,58 @@ def apply_live_sync_batch(
                 is_existing = False
 
             if not is_existing:
-                ok, msg = sess.send("entity_create %s %s" % (classname, xyz_text(org_now)))
-                if not ok:
-                    errors.append("Create rejected for %s (%s)" % (ent.get("label", prop_id), msg))
+                ok_c, err_c = _create_entity_at_now()
+                if not ok_c:
+                    errors.append(err_c)
                     continue
-                locator = org_now
                 new_registry[prop_id] = {
                     "classname": classname,
                     "origin": list(org_now),
                     "angles": list(ang_now),
                     "model": model,
-                    "extra_kv": {},
+                    "extra_kv": extra_kv,
+                    "targetname_set": True,
                 }
+                updated += 1
+                continue
 
-            def set_kv(key, value, lookup=locator):
-                return sess.send(format_kv_command(classname, lookup, key, value))
+            recreate_needed = False
 
             if saved_state is None and (not rec or not rec.get("targetname_set")):
-                ok, msg = set_kv("targetname", targetname)
+                ok, _msg, locator = _send_kv_with_fallback(sess, classname, locator, "targetname", targetname)
                 if not ok:
-                    errors.append("Could not assign targetname for %s (%s)" % (ent.get("label", prop_id), msg))
-                    continue
+                    recreate_needed = True
 
             prev_model = saved_state["model"] if saved_state is not None else (rec.get("model", "") if rec else None)
-            if model and prev_model != model:
-                ok, msg = set_kv("model", model)
+            if not recreate_needed and model and prev_model != model:
+                ok, _msg, locator = _send_kv_with_fallback(sess, classname, locator, "model", model)
                 if not ok:
-                    errors.append("Model update rejected for %s (%s)" % (ent.get("label", prop_id), msg))
-                    continue
+                    recreate_needed = True
 
             moved = _rounded_vec(locator) != _rounded_vec(org_now)
-            if moved:
-                ok, msg = set_kv("origin", xyz_text(org_now))
-                if not ok:
-                    errors.append("Move rejected for %s (%s)" % (ent.get("label", prop_id), msg))
+            if not recreate_needed and moved:
+                ok, _msg, _matched = _send_kv_with_fallback(sess, classname, locator, "origin", xyz_text(org_now))
+                if ok:
+                    locator = org_now
+                else:
+                    recreate_needed = True
+
+            if recreate_needed:
+                # entity was undone, deleted, or drifted out of range in hammer++; recreate cleanly
+                ok_r, err_r = _create_entity_at_now()
+                if not ok_r:
+                    errors.append(err_r)
                     continue
+                new_registry[prop_id] = {
+                    "classname": classname,
+                    "origin": list(org_now),
+                    "angles": list(ang_now),
+                    "model": model,
+                    "extra_kv": extra_kv,
+                    "targetname_set": True,
+                }
+                updated += 1
+                continue
 
             prev_angles = (
                 saved_state["angles"]
@@ -396,7 +484,7 @@ def apply_live_sync_batch(
                 else (tuple(rec["angles"]) if rec and "angles" in rec else None)
             )
             if prev_angles is None or _rounded_vec(prev_angles) != _rounded_vec(ang_now):
-                ok, msg = set_kv("angles", xyz_text(ang_now), lookup=org_now)
+                ok, msg, locator = _send_kv_with_fallback(sess, classname, locator, "angles", xyz_text(ang_now))
                 if not ok:
                     errors.append("Angle update rejected for %s (%s)" % (ent.get("label", prop_id), msg))
                     continue
@@ -405,7 +493,7 @@ def apply_live_sync_batch(
             kv_failed = False
             for k, v in extra_kv.items():
                 if str(prev_kv.get(k, "")) != str(v):
-                    ok, msg = set_kv(k, v, lookup=org_now)
+                    ok, msg, locator = _send_kv_with_fallback(sess, classname, locator, k, v)
                     if not ok:
                         errors.append("Keyvalue %s rejected for %s (%s)" % (k, ent.get("label", prop_id), msg))
                         kv_failed = True

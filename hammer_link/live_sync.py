@@ -75,6 +75,47 @@ def _save_registry(scene, registry):
     scene["hammerlink_registry"] = json.dumps(registry, separators=(",", ":"), sort_keys=True)
 
 
+def _dedupe_scene_prop_ids(scene):
+    """Give Shift+D duplicated objects their own hammerlink_prop_id so they never collide."""
+    global _SYNC_IN_PROGRESS
+    seen = set()
+    fixed = 0
+    was_syncing = _SYNC_IN_PROGRESS
+    _SYNC_IN_PROGRESS = True
+    try:
+        for obj in scene.objects:
+            if not is_syncable_object(obj):
+                continue
+            pid = obj.get("hammerlink_prop_id")
+            if not pid:
+                continue
+            pid_str = str(pid)
+            if pid_str in seen:
+                new_pid = uuid.uuid4().hex
+                obj["hammerlink_prop_id"] = new_pid
+                for stale in ("hammerlink_live_id", "hammerlink_live_origin", "hammerlink_live_class"):
+                    if stale in obj:
+                        del obj[stale]
+                seen.add(new_pid)
+                fixed += 1
+            else:
+                seen.add(pid_str)
+    finally:
+        _SYNC_IN_PROGRESS = was_syncing
+    return fixed
+
+
+def reset_sync_cache(context, report=None, interactive=True):
+    """Clear the cached live-sync registry and force a clean sync against Hammer++."""
+    scene = context.scene
+    _save_registry(scene, {})
+    for obj in scene.objects:
+        for stale in ("hammerlink_live_id", "hammerlink_live_origin", "hammerlink_live_class"):
+            if stale in obj:
+                del obj[stale]
+    return sync_scene(context, sync_all=True, report=report, interactive=interactive)
+
+
 def _extract_light_kv(obj):
     light = getattr(obj, "data", None)
     if light is None or obj.type != "LIGHT":
@@ -152,6 +193,7 @@ def is_object_uncompiled(obj, context):
 def collect_sync_entities(context, selected_only=False):
     scene = context.scene
     settings = scene.hammerlink
+    _dedupe_scene_prop_ids(scene)
     inv_scale = 1.0 / scene.get("hammerlink_scale", 1.0)
     game_dir = _resolved_game_dir(context)
     source = getattr(context, "selected_objects", ()) if selected_only else scene.objects
@@ -513,8 +555,8 @@ def _reconcile_from_disk(context):
                     )
                     registry[pid] = {
                         "classname": disk["classname"] or rec.get("classname", settings.prop_class),
-                        "origin": list(disk["origin"]),
-                        "angles": list(disk["angles"]),
+                        "origin": [float(vmf.fmt_num(v)) for v in disk["origin"]],
+                        "angles": [float(vmf.fmt_num(v)) for v in disk["angles"]],
                         "model": disk["model"] or rec.get("model", ""),
                         "extra_kv": rec.get("extra_kv", {}),
                         "targetname_set": True,

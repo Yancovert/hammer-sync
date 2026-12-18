@@ -244,7 +244,17 @@ class HammerLinkSettings(bpy.types.PropertyGroup):
     tag_classname: StringProperty(
         name="Entity classname",
         default="prop_static",
-        description="Default Source classname when tagging selected objects for live sync",
+        description="Source entity classname used when tagging or updating selected objects",
+    )
+    show_fgd_kv: BoolProperty(
+        name="FGD Keyvalues",
+        default=False,
+        description="Show FGD entity keyvalues and spawnflags for the active object",
+    )
+    show_advanced_export: BoolProperty(
+        name="Advanced Options",
+        default=False,
+        description="Show work folder, scale, export rotation, QC flags, and SMD-only export",
     )
 
 
@@ -730,6 +740,16 @@ class HAMMERLINK_OT_send_to_hammer(bpy.types.Operator):
         return {"FINISHED"} if ok else {"CANCELLED"}
 
 
+class HAMMERLINK_OT_reset_sync_cache(bpy.types.Operator):
+    bl_idname = "hammerlink.reset_sync_cache"
+    bl_label = "Resync All"
+    bl_description = "Clear cached live-sync state and resync all tagged objects to Hammer++"
+
+    def execute(self, context):
+        ok, _msg = live_sync.reset_sync_cache(context, report=self.report, interactive=True)
+        return {"FINISHED"} if ok else {"CANCELLED"}
+
+
 class HAMMERLINK_OT_place_models(bpy.types.Operator):
     bl_idname = "hammerlink.place_models"
     bl_label = "Place models"
@@ -825,12 +845,12 @@ class HAMMERLINK_PT_send(bpy.types.Panel):
 
         tag_box = layout.box()
         tag_box.label(text="Entity & Brush Tagging", icon="OBJECT_DATA")
-        tag_box.prop(s, "prop_class")
         row = tag_box.row(align=True)
         if hasattr(context.scene, "hammerlink_fgd_classes") and len(context.scene.hammerlink_fgd_classes) > 0:
-            row.prop_search(s, "tag_classname", context.scene, "hammerlink_fgd_classes", text="FGD")
+            row.prop_search(s, "tag_classname", context.scene, "hammerlink_fgd_classes", text="Class")
         else:
             row.prop(s, "tag_classname", text="Class")
+        row.operator("hammerlink.apply_fgd_class", text="", icon="CHECKMARK")
         row.operator("hammerlink.load_fgd", text="", icon="FILE_REFRESH")
 
         row_t = tag_box.row(align=True)
@@ -842,15 +862,12 @@ class HAMMERLINK_PT_send(bpy.types.Panel):
 
         ob = context.active_object
         if ob is not None:
+            if ob.get("hl_classname"):
+                tag_box.label(text="Active class: %s" % ob["hl_classname"], icon="INFO")
             if "hl_model" in ob:
                 tag_box.prop(ob, '["hl_model"]', text="Model")
                 if live_sync.is_object_uncompiled(ob, context):
-                    tag_box.label(text="Uncompiled .mdl (click Compile & Sync)", icon="ERROR")
-                    tag_box.operator("hammerlink.compile_and_sync", text="Compile & Sync Prop", icon="EXPORT")
-            if "hl_classname" in ob:
-                row_cls = tag_box.row(align=True)
-                row_cls.prop(ob, '["hl_classname"]', text="Class")
-                row_cls.operator("hammerlink.apply_fgd_class", text="Apply FGD", icon="CHECKMARK")
+                    tag_box.label(text="Uncompiled .mdl - use Compile & Sync below", icon="ERROR")
             if ob.get("hl_brush"):
                 tag_box.label(text="Brush Blockout (func_instance)", icon="MOD_SOLIDIFY")
                 if "hl_brush_material" in ob:
@@ -859,38 +876,47 @@ class HAMMERLINK_PT_send(bpy.types.Panel):
             fgd_cls, _cls_name = _active_fgd_class(context)
             if fgd_cls and (ob.get("hl_classname") or ob.get("hl_model")):
                 kv_box = tag_box.box()
-                kv_row = kv_box.row(align=True)
-                kv_row.label(text="FGD Keyvalues (%s)" % fgd_cls.name, icon="PROPERTIES")
-                kv_row.operator("hammerlink.add_fgd_kv", text="Add", icon="ADD")
-                kv_row.operator("hammerlink.apply_fgd_class", text="Defaults", icon="PRESET").fill_defaults = True
-                if "spawnflags" in fgd_cls.properties and fgd_cls.properties["spawnflags"].choices:
-                    kv_box.operator("hammerlink.edit_fgd_flags", text="Spawnflags...", icon="CHECKBOX_HLT")
+                kv_hdr = kv_box.row(align=True)
+                kv_hdr.prop(
+                    s,
+                    "show_fgd_kv",
+                    text="FGD Keyvalues (%s)" % fgd_cls.name,
+                    icon="TRIA_DOWN" if s.show_fgd_kv else "TRIA_RIGHT",
+                    emboss=False,
+                )
+                if s.show_fgd_kv:
+                    kv_btns = kv_box.row(align=True)
+                    kv_btns.operator("hammerlink.add_fgd_kv", text="Add", icon="ADD")
+                    kv_btns.operator("hammerlink.apply_fgd_class", text="Defaults", icon="PRESET").fill_defaults = True
+                    if "spawnflags" in fgd_cls.properties and fgd_cls.properties["spawnflags"].choices:
+                        kv_box.operator("hammerlink.edit_fgd_flags", text="Spawnflags...", icon="CHECKBOX_HLT")
 
-                kv_keys = sorted(k for k in ob.keys() if k.startswith("hl_kv_"))
-                for full_k in kv_keys:
-                    short_k = full_k[6:]
-                    pdef = fgd_cls.properties.get(short_k)
-                    r = kv_box.row(align=True)
-                    if pdef and pdef.kind == "choices" and pdef.choices:
-                        cur_val = str(ob.get(full_k, ""))
-                        cur_lbl = next((c.label for c in pdef.choices if c.value == cur_val), cur_val)
-                        op_c = r.operator("hammerlink.pick_fgd_choice", text="%s: %s" % (pdef.display or short_k, cur_lbl))
-                        op_c.prop_name = short_k
-                    elif pdef and pdef.kind == "color255":
-                        r.prop(ob, '["%s"]' % full_k, text=pdef.display or short_k)
-                        op_col = r.operator("hammerlink.pick_fgd_color", text="", icon="COLOR")
-                        op_col.prop_name = short_k
-                    else:
-                        r.prop(ob, '["%s"]' % full_k, text=(pdef.display if pdef else short_k))
-                    op_rm = r.operator("hammerlink.remove_fgd_kv", text="", icon="X")
-                    op_rm.key = full_k
+                    kv_keys = sorted(k for k in ob.keys() if k.startswith("hl_kv_"))
+                    for full_k in kv_keys:
+                        short_k = full_k[6:]
+                        pdef = fgd_cls.properties.get(short_k)
+                        r = kv_box.row(align=True)
+                        if pdef and pdef.kind == "choices" and pdef.choices:
+                            cur_val = str(ob.get(full_k, ""))
+                            cur_lbl = next((c.label for c in pdef.choices if c.value == cur_val), cur_val)
+                            op_c = r.operator("hammerlink.pick_fgd_choice", text="%s: %s" % (pdef.display or short_k, cur_lbl))
+                            op_c.prop_name = short_k
+                        elif pdef and pdef.kind == "color255":
+                            r.prop(ob, '["%s"]' % full_k, text=pdef.display or short_k)
+                            op_col = r.operator("hammerlink.pick_fgd_color", text="", icon="COLOR")
+                            op_col.prop_name = short_k
+                        else:
+                            r.prop(ob, '["%s"]' % full_k, text=(pdef.display if pdef else short_k))
+                        op_rm = r.operator("hammerlink.remove_fgd_kv", text="", icon="X")
+                        op_rm.key = full_k
 
         row = layout.row(align=True)
         op = row.operator("hammerlink.send_to_hammer", text="Sync Selected", icon="EXPORT")
         op.sync_all = False
         op = row.operator("hammerlink.send_to_hammer", text="Sync All", icon="FILE_REFRESH")
         op.sync_all = True
-        layout.operator("hammerlink.compile_and_sync", text="Compile & Sync Selected Prop", icon="PLAY")
+        row.operator("hammerlink.reset_sync_cache", text="Resync", icon="LOOP_BACK")
+        layout.operator("hammerlink.compile_and_sync", text="Compile & Sync", icon="PLAY")
 
 
 class HAMMERLINK_PT_export(bpy.types.Panel):
@@ -903,34 +929,15 @@ class HAMMERLINK_PT_export(bpy.types.Panel):
     def draw(self, context):
         s = context.scene.hammerlink
         layout = self.layout
-        prefs_box = layout.box()
-        p = hl_ctx.addon_prefs(context)
-        if p:
-            prefs_box.label(text="Build tools are configured in Add-on Preferences", icon="INFO")
-        else:
-            prefs_box.label(text="Install as an add-on to save tool paths", icon="ERROR")
+        if hl_ctx.addon_prefs(context) is None:
+            layout.label(text="Install as an add-on to save tool paths", icon="ERROR")
 
         model = layout.box()
-        model.label(text="Model identity", icon="OUTLINER_OB_MESH")
         model.prop(s, "model_path", text="Model path")
-        model.prop(s, "work_dir")
-        if s.work_dir.startswith("//") and not bpy.data.filepath:
-            model.label(text="Unsaved .blend: uses temp folder", icon="INFO")
-        model.prop(s, "scale")
-        rotate = model.box()
-        rotate.label(text="Rotate on export (degrees)", icon="ORIENTATION_GIMBAL")
-        row = rotate.row(align=True)
-        row.prop(s, "export_rotate_x")
-        row.prop(s, "export_rotate_y")
-        row.prop(s, "export_rotate_z")
 
         mats = layout.box()
         mats.label(text="Materials", icon="MATERIAL")
-        mats.prop(s, "cdmaterials", text="Material folder (blank = auto)")
-        mats.prop(s, "surfaceprop", text="Surface property")
-        mats.separator()
-        mats.label(text="Texture assignments", icon="TEXTURE")
-        mats.prop(s, "default_texture")
+        mats.prop(s, "surfaceprop", text="Surface")
         objs = [o for o in context.selected_objects if o.type == "MESH" and not smd.PHYS_RE.search(o.name)]
         seen = set()
         for o in objs:
@@ -951,27 +958,40 @@ class HAMMERLINK_PT_export(bpy.types.Panel):
             mats.label(text="Give the mesh a material to set its texture")
 
         physics = layout.box()
-        physics.label(text="Physics / collision", icon="PHYSICS")
-        physics.prop(s, "static_prop")
-        physics.prop(s, "collision")
-        if s.collision:
-            physics.prop(s, "mass")
-            row = physics.row(align=True)
-            op = row.operator("hammerlink.make_collision", text="Convex Hull")
-            op.shape = "HULL"
-            op = row.operator("hammerlink.make_collision", text="Concave Mesh")
-            op.shape = "CONCAVE"
-            op = physics.operator("hammerlink.make_collision", text="Bounding Box")
-            op.shape = "BOX"
+        physics.label(text="Collision mesh", icon="PHYSICS")
+        row = physics.row(align=True)
+        op = row.operator("hammerlink.make_collision", text="Convex Hull")
+        op.shape = "HULL"
+        op = row.operator("hammerlink.make_collision", text="Concave Mesh")
+        op.shape = "CONCAVE"
 
-        actions = layout.box()
-        actions.label(text="Write model files / compile", icon="EXPORT")
-        row = actions.row(align=True)
-        op = row.operator("hammerlink.export_model", text="Export Files")
-        op.compile = False
-        op = row.operator("hammerlink.export_model", text="Export + Compile")
-        op.compile = True
-        actions.operator("hammerlink.compile_and_sync", text="Compile & Sync to Hammer++", icon="PLAY")
+        adv = layout.box()
+        adv_hdr = adv.row(align=True)
+        adv_hdr.prop(
+            s,
+            "show_advanced_export",
+            icon="TRIA_DOWN" if s.show_advanced_export else "TRIA_RIGHT",
+            emboss=False,
+        )
+        if s.show_advanced_export:
+            adv.prop(s, "work_dir")
+            adv.prop(s, "cdmaterials", text="Material folder")
+            adv.prop(s, "scale")
+            rotate = adv.box()
+            rotate.label(text="Rotate on export (degrees)", icon="ORIENTATION_GIMBAL")
+            r_row = rotate.row(align=True)
+            r_row.prop(s, "export_rotate_x")
+            r_row.prop(s, "export_rotate_y")
+            r_row.prop(s, "export_rotate_z")
+            adv.prop(s, "static_prop")
+            adv.prop(s, "collision")
+            if s.collision:
+                adv.prop(s, "mass")
+            op_files = adv.operator("hammerlink.export_model", text="Write SMD / QC Only")
+            op_files.compile = False
+
+        op_compile = layout.operator("hammerlink.export_model", text="Export + Compile", icon="EXPORT")
+        op_compile.compile = True
 
 
 class HAMMERLINK_PT_models(bpy.types.Panel):
@@ -1020,6 +1040,7 @@ CLASSES = (
     HAMMERLINK_OT_export_model,
     HAMMERLINK_OT_make_collision,
     HAMMERLINK_OT_send_to_hammer,
+    HAMMERLINK_OT_reset_sync_cache,
     HAMMERLINK_OT_place_models,
     HAMMERLINK_OT_scan_models,
     HAMMERLINK_PT_panel,

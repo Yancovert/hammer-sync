@@ -8,7 +8,7 @@ import bpy
 from . import platform_paths
 
 ADDON_ID = __package__ or "hammer_link"
-ADDON_VERSION = (0, 7, 1)
+ADDON_VERSION = (0, 7, 2)
 
 
 def addon_prefs(context=None):

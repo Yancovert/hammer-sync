@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.7.2 (2026-12-18)
+
+- Simplify tagging/export UI, fix Move/Delete rejection recovery across Hammer++ .5 rounding boundaries, and separate duplicate Shift+D prop IDs.
 ## 0.7.1 (2026-12-18)
 
 - Fix Blender 4.2+ Extension install (bl_info NameError and manifest tagline) and improve Windows Steam/VTFCmd auto-detection.
