@@ -321,22 +321,78 @@ def source_face_uv(side, point, image_size=(512, 512)):
     return (u / max(1, w), 1.0 - (v / max(1, h)))
 
 
+def _mat_mul(a, b):
+    return (
+        (
+            a[0][0] * b[0][0] + a[0][1] * b[1][0] + a[0][2] * b[2][0],
+            a[0][0] * b[0][1] + a[0][1] * b[1][1] + a[0][2] * b[2][1],
+            a[0][0] * b[0][2] + a[0][1] * b[1][2] + a[0][2] * b[2][2],
+        ),
+        (
+            a[1][0] * b[0][0] + a[1][1] * b[1][0] + a[1][2] * b[2][0],
+            a[1][0] * b[0][1] + a[1][1] * b[1][1] + a[1][2] * b[2][1],
+            a[1][0] * b[0][2] + a[1][1] * b[1][2] + a[1][2] * b[2][2],
+        ),
+        (
+            a[2][0] * b[0][0] + a[2][1] * b[1][0] + a[2][2] * b[2][0],
+            a[2][0] * b[0][1] + a[2][1] * b[1][1] + a[2][2] * b[2][1],
+            a[2][0] * b[0][2] + a[2][1] * b[1][2] + a[2][2] * b[2][2],
+        ),
+    )
+
+
+def _rot_z(rad):
+    c, s = math.cos(rad), math.sin(rad)
+    return ((c, -s, 0.0), (s, c, 0.0), (0.0, 0.0, 1.0))
+
+
+def _euler_xyz_to_mat(rx, ry, rz):
+    """Build Rz(rz) * Ry(ry) * Rx(rx), matching Blender XYZ Euler and Source AngleMatrix."""
+    cx, sx = math.cos(rx), math.sin(rx)
+    cy, sy = math.cos(ry), math.sin(ry)
+    cz, sz = math.cos(rz), math.sin(rz)
+    return (
+        (cy * cz, sy * sx * cz - cx * sz, sy * cx * cz + sx * sz),
+        (cy * sz, sy * sx * sz + cx * cz, sy * cx * sz - sx * cz),
+        (-sy, sx * cy, cx * cy),
+    )
+
+
+def _mat_to_euler_xyz(m):
+    """Extract (rx, ry, rz) for Rz(rz) * Ry(ry) * Rx(rx) == m."""
+    sy = max(-1.0, min(1.0, -m[2][0]))
+    ry = math.asin(sy)
+    if abs(math.cos(ry)) > 1e-6:
+        rx = math.atan2(m[2][1], m[2][2])
+        rz = math.atan2(m[1][0], m[0][0])
+    else:
+        rx = 0.0
+        rz = math.atan2(-m[0][1], m[1][1])
+    return (rx, ry, rz)
+
+
 def source_angles_to_blender_rad(angles, apply_model_offset=True):
     """Convert Source (pitch, yaw, roll) degrees to Blender XYZ radians."""
     vals = (list(angles) + [0.0, 0.0, 0.0])[:3]
     pitch, yaw, roll = (math.radians(float(a)) for a in vals)
-    offset = SOURCE_MODEL_YAW_OFFSET if apply_model_offset else 0.0
-    return (roll, pitch, yaw - offset)
+    mat = _euler_xyz_to_mat(roll, pitch, yaw)
+    if apply_model_offset:
+        # blender +Y forward maps to source +X via R_source @ Rz(-90)
+        mat = _mat_mul(mat, _rot_z(-SOURCE_MODEL_YAW_OFFSET))
+    return _mat_to_euler_xyz(mat)
 
 
 def blender_rad_to_source_angles(xyz_rad, apply_model_offset=True):
     """Convert Blender XYZ Euler radians back to Source (pitch, yaw, roll) degrees."""
     rx, ry, rz = xyz_rad
-    offset = SOURCE_MODEL_YAW_OFFSET if apply_model_offset else 0.0
+    mat = _euler_xyz_to_mat(rx, ry, rz)
+    if apply_model_offset:
+        mat = _mat_mul(mat, _rot_z(SOURCE_MODEL_YAW_OFFSET))
+    roll, pitch, yaw = _mat_to_euler_xyz(mat)
     return (
-        math.degrees(ry),
-        math.degrees(rz + offset),
-        math.degrees(rx),
+        math.degrees(pitch),
+        math.degrees(yaw),
+        math.degrees(roll),
     )
 
 

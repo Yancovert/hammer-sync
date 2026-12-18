@@ -1,6 +1,6 @@
 schema_version = "1.0.0"
 id = "hammer_link"
-version = "0.7.2"
+version = "0.8.0"
 name = "Hammer Link (Prop Bases)"
 tagline = "Import Source VMFs and live-sync edits to Hammer++ maps"
 maintainer = "ruthHS, Yancovert"

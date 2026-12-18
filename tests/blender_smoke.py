@@ -238,12 +238,38 @@ def main():
                 assert lamp["hl_kv_style"] == "0"
                 assert lamp["hl_kv__light"] == "255 255 255 200"
 
+                # multi-skin qc + vmt export and entity skin index sync
+                mat_base = bpy.data.materials.new("crate_red")
+                mat_blu = bpy.data.materials.new("crate_blu")
+                cube.data.materials.append(mat_base)
+                skin_slot = mat_base.hl_skins.add()
+                skin_slot.material = mat_blu
+                s.work_dir = work_dir
+                s.model_path = "custom/skin_crate"
+                bpy.ops.object.select_all(action="DESELECT")
+                cube.select_set(True)
+                bpy.context.view_layer.objects.active = cube
+                assert bpy.ops.hammerlink.export_model(compile=False) == {"FINISHED"}
+                qc_skin = open(os.path.join(work_dir, "skin_crate", "skin_crate.qc"), "r", encoding="utf-8").read()
+                assert '$texturegroup "skinfamilies"' in qc_skin
+                assert '"crate_red"' in qc_skin and '"crate_blu"' in qc_skin
+                vmt_dir = os.path.join(fake_tf, "custom", "hammer_link", "materials", "models", "custom", "skin_crate")
+                assert os.path.isfile(os.path.join(vmt_dir, "crate_red.vmt"))
+                assert os.path.isfile(os.path.join(vmt_dir, "crate_blu.vmt"))
+                open(os.path.join(fake_tf, "models", "custom", "skin_crate.mdl"), "wb").write(b"IDST")
+                cube.hl_skin = 1
+                ents_skin, _ = live_sync.collect_sync_entities(bpy.context)
+                skin_ent = next(e for e in ents_skin if e["obj"] is cube)
+                assert skin_ent["extra_kv"].get("skin") == "1"
+
                 # duplicated object should receive a unique prop_id cleanly
                 dup = cube.copy()
                 bpy.context.scene.collection.objects.link(dup)
                 ents_dedupe, _ = live_sync.collect_sync_entities(bpy.context)
                 assert str(dup["hammerlink_prop_id"]) != str(cube["hammerlink_prop_id"])
                 assert hasattr(s, "show_fgd_kv") and hasattr(s, "show_advanced_export")
+                assert s.scan_non_assets is True
+                assert "cappointbase" in hammer_link.library._candidate_norms("cap_point_base_LOD0.mdl")
                 assert bpy.ops.hammerlink.reset_sync_cache() == {"FINISHED"}
 
             shutil.rmtree(os.path.join(hammer_link.context.resolve_work_dir("//hammer_link_export/"), "smoke_cube"), ignore_errors=True)

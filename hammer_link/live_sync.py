@@ -145,14 +145,20 @@ def extract_entity_payload(obj, settings, inv_scale):
     classname = explicit_cls or settings.prop_class
 
     m = obj.matrix_world
-    e = m.normalized().to_euler("XYZ")
+    _loc, rot_q, _scl = m.decompose()
+    e = rot_q.to_euler("XYZ")
     origin = tuple(c * inv_scale for c in m.translation)
     angles = vmf.blender_rad_to_source_angles((e.x, e.y, e.z), apply_model_offset=bool(model))
 
     extra_kv = {}
     if obj.type == "LIGHT":
         extra_kv.update(_extract_light_kv(obj))
-    if obj.get("skin") not in (None, ""):
+    if getattr(obj, "hl_model", None) or obj.get("hl_model"):
+        if hasattr(obj, "hl_skin") and ("skin" not in obj or int(obj.hl_skin) != 0):
+            extra_kv["skin"] = str(max(0, int(obj.hl_skin)))
+        elif obj.get("skin") not in (None, ""):
+            extra_kv["skin"] = str(obj["skin"])
+    elif obj.get("skin") not in (None, ""):
         extra_kv["skin"] = str(obj["skin"])
     for key in obj.keys():
         if key.startswith("hl_kv_") and len(key) > 6:

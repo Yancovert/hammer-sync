@@ -37,7 +37,7 @@ def effective_cdmaterials(model, configured):
     return configured + "/"
 
 
-def qc_text(model, ref, phys, cdmaterials, surfaceprop, static, concave, mass):
+def qc_text(model, ref, phys, cdmaterials, surfaceprop, static, concave, mass, skinfamilies=None):
     """Generate a Source QC script for studiomdl compilation."""
     lines = ['$modelname "%s.mdl"' % model]
     if static:
@@ -48,6 +48,13 @@ def qc_text(model, ref, phys, cdmaterials, surfaceprop, static, concave, mass):
         '$cdmaterials "%s"' % cdmaterials.replace("\\", "/"),
         '$sequence idle "%s" loop fps 1' % ref,
     ]
+    if skinfamilies and len(skinfamilies) > 1:
+        lines.append('$texturegroup "skinfamilies"')
+        lines.append("{")
+        for row in skinfamilies:
+            cols = " ".join('"%s"' % str(item).replace('"', "") for item in row)
+            lines.append("\t{ %s }" % cols)
+        lines.append("}")
     if phys:
         lines += ['$collisionmodel "%s" {' % phys]
         if concave:

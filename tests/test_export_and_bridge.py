@@ -51,6 +51,22 @@ class TestExportAndBridge(unittest.TestCase):
         self.assertIn("$staticprop", qc)
         self.assertIn("$concave", qc)
         self.assertIn("$mass 45", qc)
+        self.assertNotIn("$texturegroup", qc)
+
+        qc_skins = smd.qc_text(
+            "custom/crate",
+            "crate_ref",
+            None,
+            "models/custom/crate/",
+            "wood",
+            True,
+            False,
+            100.0,
+            skinfamilies=[["crate_red", "trim"], ["crate_blu", "trim"]],
+        )
+        self.assertIn('$texturegroup "skinfamilies"', qc_skins)
+        self.assertIn('{ "crate_red" "trim" }', qc_skins)
+        self.assertIn('{ "crate_blu" "trim" }', qc_skins)
 
     def test_analyze_smd_triangles_warnings(self):
         tri = (

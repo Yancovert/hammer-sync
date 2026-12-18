@@ -233,11 +233,12 @@ def export_model(op, context, do_compile=True, auto_hull=False):
     os.makedirs(out_dir, exist_ok=True)
     ref_inv = ref_obj.matrix_world.normalized().inverted()
     eff_scale = s.scale / context.scene.get("hammerlink_scale", 1.0)
+    # studiomdl rotates raw smd geometry +90deg Z; +180deg align keeps blender +Y -> mdl +X at (0,0,0)
     export_rotation = Euler(
         (
             math.radians(s.export_rotate_x),
             math.radians(s.export_rotate_y),
-            math.radians(s.export_rotate_z),
+            math.radians(s.export_rotate_z + 180.0),
         ),
         "XYZ",
     ).to_matrix()
@@ -290,6 +291,51 @@ def export_model(op, context, do_compile=True, auto_hull=False):
             % (phys_stats.get("duplicates", 0), phys_stats.get("degenerate", 0)),
         )
 
+    base_mats = {}
+    for o in vis:
+        for slot in o.material_slots:
+            if slot.material:
+                base_mats.setdefault(materials.mat_name(slot.material), slot.material)
+
+    tex_by_name = {mname: (mat.hl_texture if mat else "") for mname, mat in base_mats.items()}
+    used = {}
+    for t in ref_tris:
+        if t[0] not in used:
+            used[t[0]] = tex_by_name.get(t[0], "")
+
+    base_names = list(used)
+    skin_specs = []
+    skinfamilies = []
+    max_skins = max((len(getattr(base_mats.get(n), "hl_skins", ())) for n in base_names), default=0)
+    if max_skins > 0:
+        skinfamilies.append(list(base_names))
+        used_names = set(base_names)
+        for skin_idx in range(max_skins):
+            row = []
+            for bname in base_names:
+                bmat = base_mats.get(bname)
+                slots = list(getattr(bmat, "hl_skins", ())) if bmat else []
+                if skin_idx < len(slots):
+                    entry = slots[skin_idx]
+                    smat = getattr(entry, "material", None)
+                    stex = (getattr(entry, "texture", "") or "").strip()
+                    if smat is not None:
+                        sname = materials.mat_name(smat)
+                        if sname == bname or sname in used_names:
+                            sname = "%s_skin%d" % (bname, skin_idx + 1)
+                        used_names.add(sname)
+                        skin_specs.append((sname, smat, (smat.hl_texture or "").strip()))
+                        row.append(sname)
+                        continue
+                    if stex:
+                        sname = "%s_skin%d" % (bname, skin_idx + 1)
+                        used_names.add(sname)
+                        skin_specs.append((sname, None, stex))
+                        row.append(sname)
+                        continue
+                row.append(bname)
+            skinfamilies.append(row)
+
     qc_path = os.path.join(out_dir, name + ".qc")
     with open(qc_path, "w", newline="\n") as f:
         f.write(
@@ -302,19 +348,11 @@ def export_model(op, context, do_compile=True, auto_hull=False):
                 s.static_prop,
                 use_concave,
                 s.mass,
+                skinfamilies=skinfamilies,
             )
         )
 
     ref_obj["hl_model"] = "models/%s.mdl" % model
-
-    tex_by_name = {}
-    for o in vis:
-        for slot in o.material_slots:
-            tex_by_name.setdefault(
-                materials.mat_name(slot.material),
-                slot.material.hl_texture if slot.material else "",
-            )
-    used = {n: tex_by_name.get(n, "") for n in {t[0] for t in ref_tris}}
 
     game_dir = os.path.normpath(bpy.path.abspath(p.game_dir)) if (p and p.game_dir) else ""
     wine_ctx = hl_ctx.wine_context_from_prefs(context)
@@ -322,14 +360,16 @@ def export_model(op, context, do_compile=True, auto_hull=False):
     if game_dir and os.path.isfile(os.path.join(game_dir, "gameinfo.txt")):
         cd_parts = [x for x in material_dir.replace("\\", "/").split("/") if x]
         vt = platform_paths.detect_vtfcmd(p.vtfcmd if (p and p.vtfcmd) else "", getattr(bpy.app, "binary_path", ""))
-        mats = {}
-        for o in vis:
-            for slot in o.material_slots:
-                if slot.material:
-                    mats.setdefault(materials.mat_name(slot.material), slot.material)
+        used_all = dict(used)
+        mat_jobs = [(mname, base_mats.get(mname)) for mname in used]
+        for sname, smat, stex in skin_specs:
+            used_all[sname] = stex
+            if smat is not None:
+                mat_jobs.append((sname, smat))
+
         converted, failed, unconverted = 0, [], 0
-        for mname in list(used):
-            img = materials.material_image(mats.get(mname)) if not used[mname] else None
+        for mname, mat_obj in mat_jobs:
+            img = materials.material_image(mat_obj) if (mat_obj is not None and not used_all.get(mname)) else None
             if img is None:
                 continue
             if not vt:
@@ -347,18 +387,20 @@ def export_model(op, context, do_compile=True, auto_hull=False):
             if err:
                 failed.append("%s: %s" % (mname, err))
             else:
-                used[mname] = "/".join(cd_parts + [mname])
+                used_all[mname] = "/".join(cd_parts + [mname])
                 converted += 1
         try:
             nvmt = materials.write_vmts(
                 os.path.join(game_dir, "custom", "hammer_link"),
                 material_dir,
-                used,
+                used_all,
                 s.default_texture,
             )
             vmt_note += "; wrote %d material file%s to tf/custom/hammer_link" % (nvmt, "" if nvmt == 1 else "s")
         except OSError as exc:
             vmt_note += "; could not write material files (%s)" % exc
+        if len(skinfamilies) > 1:
+            vmt_note += "; %d skin families" % len(skinfamilies)
         if converted:
             vmt_note += "; converted %d image%s to VTF" % (converted, "" if converted == 1 else "s")
         if failed:

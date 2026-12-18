@@ -107,12 +107,38 @@ class TestVmf(unittest.TestCase):
         self.assertEqual(vmf.solid_kind(s), "playerclip")
 
     def test_angle_roundtrip(self):
-        src = (12.5, -45.0, 7.0)
-        rad = vmf.source_angles_to_blender_rad(src, apply_model_offset=True)
-        back = vmf.blender_rad_to_source_angles(rad, apply_model_offset=True)
-        for a, b in zip(src, back):
-            self.assertAlmostEqual(a, b, places=5)
-        self.assertAlmostEqual(math.degrees(rad[2]), -135.0, places=5)
+        cases = [
+            (0.0, 0.0, 0.0),
+            (0.0, 90.0, 0.0),
+            (12.5, -45.0, 7.0),
+            (35.0, 110.0, -40.0),
+            (-25.0, 175.0, 60.0),
+            (89.5, 45.0, -20.0),
+        ]
+        for src in cases:
+            rad = vmf.source_angles_to_blender_rad(src, apply_model_offset=True)
+            back = vmf.blender_rad_to_source_angles(rad, apply_model_offset=True)
+            m_src = vmf._euler_xyz_to_mat(*(math.radians(a) for a in (src[2], src[0], src[1])))
+            m_back = vmf._euler_xyz_to_mat(*(math.radians(a) for a in (back[2], back[0], back[1])))
+            m_bl = vmf._euler_xyz_to_mat(*rad)
+            # source +X forward must match blender +Y forward in world space for any tilt
+            for row in range(3):
+                self.assertAlmostEqual(m_src[row][0], m_bl[row][1], places=5)
+                self.assertAlmostEqual(m_src[row][1], -m_bl[row][0], places=5)
+                self.assertAlmostEqual(m_src[row][2], m_bl[row][2], places=5)
+                for col in range(3):
+                    self.assertAlmostEqual(m_src[row][col], m_back[row][col], places=5)
+
+        # gimbal crossing over 90deg in blender must never flip orientation in source
+        m_before = vmf._euler_xyz_to_mat(*[math.radians(a) for a in (0.0, 89.0, 0.0)])
+        src_before = vmf.blender_rad_to_source_angles([math.radians(a) for a in (0.0, 89.0, 0.0)], True)
+        src_after = vmf.blender_rad_to_source_angles([math.radians(a) for a in (0.0, 91.0, 0.0)], True)
+        ms_b = vmf._euler_xyz_to_mat(*(math.radians(a) for a in (src_before[2], src_before[0], src_before[1])))
+        ms_a = vmf._euler_xyz_to_mat(*(math.radians(a) for a in (src_after[2], src_after[0], src_after[1])))
+        # source +X vectors for 89deg vs 91deg pitch must differ by ~2deg, never 180deg flip
+        dot_fwd = sum(ms_b[i][0] * ms_a[i][0] for i in range(3))
+        self.assertGreater(dot_fwd, 0.99)
+        self.assertAlmostEqual(m_before[0][2], ms_b[0][2], places=5)
 
     def test_instance_vmf_safety_guards(self):
         with tempfile.TemporaryDirectory() as tmp:
