@@ -985,8 +985,6 @@ class HAMMERLINK_PT_export(bpy.types.Panel):
             r_row.prop(s, "export_rotate_z")
             adv.prop(s, "static_prop")
             adv.prop(s, "collision")
-            if s.collision:
-                adv.prop(s, "mass")
             op_files = adv.operator("hammerlink.export_model", text="Write SMD / QC Only")
             op_files.compile = False
 
