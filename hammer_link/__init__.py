@@ -3,7 +3,7 @@
 bl_info = {
     "name": "Hammer Link (Prop Bases)",
     "author": "ruthHS, Yancovert",
-    "version": (0, 7, 1),
+    "version": (0, 7, 2),
     "blender": (3, 6, 0),
     "location": "File > Import > Source VMF (reference), View3D sidebar > Hammer Link",
     "description": "Imports VMF reference geometry and live-syncs Blender props/entities to Hammer++",

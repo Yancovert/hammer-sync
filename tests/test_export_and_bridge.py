@@ -119,6 +119,58 @@ class TestExportAndBridge(unittest.TestCase):
         self.assertEqual(reg4, {})
         self.assertIn("entity_delete prop_static 50 60 70", sess4.sent)
 
+    def test_live_sync_half_boundary_recreate_and_dead_delete_cleanup(self):
+        class _BoundarySession(_FakeSession):
+            def send(self, command):
+                self.sent.append(command)
+                if 'entity_set_keyvalue prop_static 12.5 20 0 "origin"' in command:
+                    return False, "rejected"
+                return True, "OK"
+
+        half_reg = {
+            "id1": {
+                "classname": "prop_static",
+                "origin": [12.5, 20.0, 0.0],
+                "angles": [0.0, 0.0, 0.0],
+                "model": "models/custom/crate.mdl",
+                "extra_kv": {},
+                "targetname_set": True,
+            }
+        }
+        ents = [
+            {
+                "label": "Crate",
+                "prop_id": "id1",
+                "classname": "prop_static",
+                "origin": (25.0, 20.0, 0.0),
+                "angles": (0.0, 0.0, 0.0),
+                "model": "models/custom/crate.mdl",
+                "extra_kv": {},
+            }
+        ]
+        sess_half = _BoundarySession()
+        with mock.patch.object(bridge_client, "open_session", return_value=sess_half):
+            upd, _del, reg_out, errs = bridge_client.apply_live_sync_batch("cp_test", 1, ents, {}, half_reg)
+        self.assertEqual((upd, errs), (1, []))
+        self.assertTrue(any('12.25 20 0 "origin" "25 20 0"' in c for c in sess_half.sent))
+        self.assertFalse(any(c.startswith("entity_create") for c in sess_half.sent))
+
+        # if entity is completely gone in hammer++ and absent from disk vmf, recreate on move and drop dead deletes
+        stale_reg = {
+            "id1": dict(half_reg["id1"], origin=[25.0, 20.0, 0.0]),
+            "ghost": dict(half_reg["id1"], origin=[99.0, 99.0, 0.0]),
+        }
+        sess_rec = _FakeSession(reject_cmds=("entity_delete prop_static 99 99 0", 'entity_set_keyvalue prop_static 25 20 0 "origin"'))
+        ents_moved = [dict(ents[0], origin=(30.0, 40.0, 0.0))]
+        with mock.patch.object(bridge_client, "open_session", return_value=sess_rec):
+            upd2, del2, reg2, errs2 = bridge_client.apply_live_sync_batch(
+                "cp_test", 1, ents_moved, {}, stale_reg, deletions=("ghost",)
+            )
+        self.assertEqual((upd2, del2, errs2), (1, 0, []))
+        self.assertNotIn("ghost", reg2)
+        self.assertIn("entity_create prop_static 30 40 0", sess_rec.sent)
+        self.assertEqual(reg2["id1"]["origin"], [30.0, 40.0, 0.0])
+
     def test_platform_paths_detection(self):
         with tempfile.TemporaryDirectory() as tmp:
             tf_dir = os.path.join(tmp, "Team Fortress 2", "tf")

@@ -238,6 +238,14 @@ def main():
                 assert lamp["hl_kv_style"] == "0"
                 assert lamp["hl_kv__light"] == "255 255 255 200"
 
+                # duplicated object should receive a unique prop_id cleanly
+                dup = cube.copy()
+                bpy.context.scene.collection.objects.link(dup)
+                ents_dedupe, _ = live_sync.collect_sync_entities(bpy.context)
+                assert str(dup["hammerlink_prop_id"]) != str(cube["hammerlink_prop_id"])
+                assert hasattr(s, "show_fgd_kv") and hasattr(s, "show_advanced_export")
+                assert bpy.ops.hammerlink.reset_sync_cache() == {"FINISHED"}
+
             shutil.rmtree(os.path.join(hammer_link.context.resolve_work_dir("//hammer_link_export/"), "smoke_cube"), ignore_errors=True)
 
         print("BLENDER_SMOKE PASSED")
