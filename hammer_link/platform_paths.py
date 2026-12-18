@@ -9,19 +9,68 @@ TF2_APP_ID = "440"
 _LIB_PATH_RE = re.compile(r'"path"\s+"([^"]+)"')
 
 
-def steam_library_roots():
-    """Return Steam library paths, reading libraryfolders.vdf on Linux and defaults on Windows."""
-    candidates = []
-    if os.name == "nt":
-        candidates.extend([
-            r"C:\Program Files (x86)\Steam",
-            r"C:\Program Files\Steam",
-            r"D:\SteamLibrary",
-            r"D:\games\SteamLibrary",
-            r"Q:\games\SteamLibrary",
-        ])
-        return candidates
+def parse_library_folders(vdf_path):
+    """Extract unique Steam library paths from a libraryfolders.vdf file."""
+    if not vdf_path or not os.path.isfile(vdf_path):
+        return []
+    try:
+        with open(vdf_path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return []
+    found = []
+    for m in _LIB_PATH_RE.finditer(text):
+        p = m.group(1).replace("\\\\", "\\")
+        if p and p not in found:
+            found.append(p)
+    return found
 
+
+def _windows_steam_roots():
+    roots = []
+    try:
+        import winreg
+    except ImportError:
+        winreg = None
+    if winreg is not None:
+        reg_keys = (
+            (winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam", "SteamPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath"),
+            (winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Valve\Steam", "InstallPath"),
+        )
+        for hive, subkey, val_name in reg_keys:
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    val, _ = winreg.QueryValueEx(key, val_name)
+                    if val:
+                        roots.append(os.path.normpath(val))
+            except OSError:
+                continue
+    for env_name in ("ProgramFiles(x86)", "ProgramFiles"):
+        base = os.environ.get(env_name, "")
+        if base:
+            roots.append(os.path.join(base, "Steam"))
+    roots.extend([
+        r"C:\Program Files (x86)\Steam",
+        r"C:\Program Files\Steam",
+        r"D:\SteamLibrary",
+        r"D:\games\SteamLibrary",
+        r"Q:\games\SteamLibrary",
+    ])
+    expanded = []
+    for root in list(dict.fromkeys(roots)):
+        expanded.append(root)
+        vdf = os.path.join(root, "steamapps", "libraryfolders.vdf")
+        expanded.extend(parse_library_folders(vdf))
+    return list(dict.fromkeys(expanded))
+
+
+def steam_library_roots():
+    """Return Steam library paths, reading Windows Registry + libraryfolders.vdf or Linux defaults."""
+    if os.name == "nt":
+        return _windows_steam_roots()
+
+    candidates = []
     home = os.path.expanduser("~")
     vdf_paths = [
         os.path.join(home, ".local", "share", "Steam", "steamapps", "libraryfolders.vdf"),
@@ -29,17 +78,7 @@ def steam_library_roots():
         os.path.join(home, ".steam", "root", "steamapps", "libraryfolders.vdf"),
     ]
     for vdf in vdf_paths:
-        if not os.path.isfile(vdf):
-            continue
-        try:
-            with open(vdf, "r", encoding="utf-8", errors="replace") as f:
-                text = f.read()
-        except OSError:
-            continue
-        for m in _LIB_PATH_RE.finditer(text):
-            p = m.group(1).replace("\\\\", "\\")
-            if p not in candidates:
-                candidates.append(p)
+        candidates.extend(parse_library_folders(vdf))
     candidates.extend([
         os.path.join(home, "mnt", "extra", "SteamLibrary"),
         os.path.join(home, ".local", "share", "Steam"),
@@ -102,14 +141,29 @@ def detect_hammerpp(tf_dir="", configured=""):
 
 
 def detect_vtfcmd(configured="", blender_bin=""):
-    """Find VTFCmd.exe across explicit config, SourceTools on HDD, and Windows defaults."""
+    """Find VTFCmd.exe across explicit config, PATH, common install dirs, and SourceTools."""
     home = os.path.expanduser("~")
     candidates = [
         configured,
+        shutil.which("VTFCmd.exe") or "",
+        shutil.which("VTFCmd") or "",
         os.path.join(home, "mnt", "extra", "SourceTools", "vtfedit_reloaded", "VTFCmd.exe"),
         r"D:\VTFEdit++\VTFCmd.exe",
+        r"C:\VTFEdit\VTFCmd.exe",
         os.path.join(os.path.dirname(blender_bin), "VTFCmd.exe") if blender_bin else "",
     ]
+    for env_name in ("ProgramFiles", "ProgramFiles(x86)", "LOCALAPPDATA", "USERPROFILE"):
+        base = os.environ.get(env_name, "")
+        if not base:
+            continue
+        for sub in (
+            ("VTFEdit", "VTFCmd.exe"),
+            ("VTFEdit", "x64", "VTFCmd.exe"),
+            ("VTFEdit Reloaded", "VTFCmd.exe"),
+            ("Nem's Tools", "VTFEdit", "VTFCmd.exe"),
+            ("VTFEdit++", "VTFCmd.exe"),
+        ):
+            candidates.append(os.path.join(base, *sub))
     return next((c for c in candidates if c and os.path.isfile(c)), "")
 
 

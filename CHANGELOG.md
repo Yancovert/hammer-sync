@@ -1,5 +1,8 @@
 # Changelog
 
+## 0.7.1 (2026-12-18)
+
+- Fix Blender 4.2+ Extension install (bl_info NameError and manifest tagline) and improve Windows Steam/VTFCmd auto-detection.
 ## 0.7.0 (2026-12-17)
 
 - Split add-on into `hammer_link/` package with `blender_manifest.toml`.

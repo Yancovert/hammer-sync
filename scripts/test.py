@@ -65,6 +65,90 @@ def run_blender_smoke():
     return True
 
 
+def _run_blender_install_mode(blender, zip_path, use_extension=True):
+    import tempfile
+
+    if use_extension:
+        expr = (
+            "import bpy, sys; "
+            "bpy.ops.extensions.package_install_files(filepath=sys.argv[-1], repo='user_default', enable_on_install=True); "
+            "import bl_ext.user_default.hammer_link.context as hl_ctx; "
+            "assert hl_ctx.addon_prefs(bpy.context) is not None; "
+            "bpy.ops.preferences.addon_disable(module=hl_ctx.ADDON_ID); "
+            "bpy.ops.preferences.addon_enable(module=hl_ctx.ADDON_ID); "
+            "print('EXT_OK')"
+        )
+    else:
+        expr = (
+            "import bpy, sys; "
+            "bpy.ops.preferences.addon_install(filepath=sys.argv[-1], overwrite=True); "
+            "bpy.ops.preferences.addon_enable(module='hammer_link'); "
+            "import hammer_link.context as hl_ctx; "
+            "assert hl_ctx.addon_prefs(bpy.context) is not None; "
+            "print('LEGACY_OK')"
+        )
+
+    with tempfile.TemporaryDirectory() as tmp:
+        env = os.environ.copy()
+        env["BLENDER_USER_RESOURCES"] = tmp
+        proc = subprocess.run(
+            [blender, "--background", "--factory-startup", "--python-exit-code", "1", "--python-expr", expr, "--", zip_path],
+            cwd=REPO_ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=120,
+        )
+    if proc.returncode != 0:
+        print(proc.stdout)
+        print(proc.stderr, file=sys.stderr)
+        return False
+    return True
+
+
+def run_blender_package_smoke():
+    blender = shutil.which("blender")
+    if not blender:
+        return True
+    import zipfile
+
+    dist_dir = os.path.join(REPO_ROOT, "dist")
+    zips = sorted(f for f in os.listdir(dist_dir) if f.endswith(".zip") and f.startswith("hammer_link-")) if os.path.isdir(dist_dir) else []
+    if not zips:
+        from scripts import build
+
+        ver = build.read_versions()
+        zip_path = build.build_zip(ver)
+    else:
+        zip_path = os.path.join(dist_dir, zips[-1])
+
+    if not _run_blender_install_mode(blender, zip_path, use_extension=True):
+        return False
+    if not _run_blender_install_mode(blender, zip_path, use_extension=False):
+        return False
+
+    # also verify github source archive layout (hammer-sync-main/hammer_link/...) installs cleanly
+    import tempfile
+
+    addon_dir = os.path.join(REPO_ROOT, "hammer_link")
+    with tempfile.TemporaryDirectory() as tmp:
+        src_zip = os.path.join(tmp, "hammer-sync-main.zip")
+        with zipfile.ZipFile(src_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for root, dirs, files in os.walk(addon_dir):
+                dirs[:] = sorted(d for d in dirs if d != "__pycache__")
+                for fn in sorted(files):
+                    if fn.endswith((".pyc", ".pyo", ".exe")):
+                        continue
+                    full = os.path.join(root, fn)
+                    arc = os.path.join("hammer-sync-main", "hammer_link", os.path.relpath(full, addon_dir))
+                    zf.write(full, arc)
+        if not _run_blender_install_mode(blender, src_zip, use_extension=True):
+            return False
+
+    print("BLENDER_PACKAGE_SMOKE PASSED")
+    return True
+
+
 def main():
     parser = argparse.ArgumentParser(description="Run Hammer Link test suites.")
     parser.add_argument("--no-blender", action="store_true", help="Skip headless Blender smoke tests")
@@ -75,6 +159,8 @@ def main():
         ok = run_wine_bridge_smoke()
     if ok and not args.no_blender:
         ok = run_blender_smoke()
+    if ok and not args.no_blender:
+        ok = run_blender_package_smoke()
     return 0 if ok else 1
 
 

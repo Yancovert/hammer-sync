@@ -3,7 +3,7 @@
 bl_info = {
     "name": "Hammer Link (Prop Bases)",
     "author": "ruthHS, Yancovert",
-    "version": (0, 7, 0),
+    "version": (0, 7, 1),
     "blender": (3, 6, 0),
     "location": "File > Import > Source VMF (reference), View3D sidebar > Hammer Link",
     "description": "Imports VMF reference geometry and live-syncs Blender props/entities to Hammer++",
@@ -30,7 +30,10 @@ def _import_menu(self, _context):
 def register():
     if bpy is None:
         raise RuntimeError("Blender bpy module is required to register Hammer Link")
-    hl_ctx.ADDON_VERSION = tuple(bl_info["version"])
+    # blender 4.2+ extensions strip bl_info at load time; context.py holds fallback version
+    meta = globals().get("bl_info")
+    if isinstance(meta, dict) and "version" in meta:
+        hl_ctx.ADDON_VERSION = tuple(meta["version"])
     for cls in ui.CLASSES:
         bpy.utils.register_class(cls)
     bpy.types.Scene.hammerlink = PointerProperty(type=ui.HammerLinkSettings)
