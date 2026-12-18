@@ -37,7 +37,7 @@ def effective_cdmaterials(model, configured):
     return configured + "/"
 
 
-def qc_text(model, ref, phys, cdmaterials, surfaceprop, static, concave, mass):
+def qc_text(model, ref, phys, cdmaterials, surfaceprop, static, concave, mass, skinfamilies=None):
     """Generate a Source QC script for studiomdl compilation."""
     lines = ['$modelname "%s.mdl"' % model]
     if static:
@@ -48,10 +48,17 @@ def qc_text(model, ref, phys, cdmaterials, surfaceprop, static, concave, mass):
         '$cdmaterials "%s"' % cdmaterials.replace("\\", "/"),
         '$sequence idle "%s" loop fps 1' % ref,
     ]
+    if skinfamilies and len(skinfamilies) > 1:
+        lines.append('$texturegroup "skinfamilies"')
+        lines.append("{")
+        for row in skinfamilies:
+            cols = " ".join('"%s"' % str(item).replace('"', "") for item in row)
+            lines.append("\t{ %s }" % cols)
+        lines.append("}")
     if phys:
         lines += ['$collisionmodel "%s" {' % phys]
         if concave:
-            lines += ["\t$concave", "\t$maxconvexpieces 16"]
+            lines += ["\t$concave", "\t$maxconvexpieces 32"]
         lines += ["\t$mass %g" % mass, "}"]
     return "\n".join(lines) + "\n"
 
@@ -67,7 +74,12 @@ def analyze_smd_triangles(tris, label):
     seen, duplicates, degenerate = set(), 0, 0
     for _mat, verts in tris:
         coords = [tuple(round(float(c), 6) for c in v[0]) for v in verts]
-        key = tuple(sorted(coords))
+        # preserve winding so adjacent opposite-facing $concave hulls don't flag as dupes
+        key = min(
+            (coords[0], coords[1], coords[2]),
+            (coords[1], coords[2], coords[0]),
+            (coords[2], coords[0], coords[1]),
+        )
         if key in seen:
             duplicates += 1
         else:

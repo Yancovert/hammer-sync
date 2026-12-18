@@ -8,14 +8,41 @@ import bpy
 
 from . import context as hl_ctx
 
-_LIB_CACHE = {"key": None, "index": {}, "dups": set(), "files": 0, "per_file": [], "norm": {}}
+_LIB_CACHE = {
+    "key": None,
+    "index": {},
+    "dups": set(),
+    "files": 0,
+    "per_file": [],
+    "norm": {},
+    "status": "",
+}
+_SUFFIX_RE = re.compile(r"(?:_lod\d+|_ref|\.mdl|\.\d{3})+$", re.IGNORECASE)
 
 
 def _norm(s):
     return re.sub(r"[^a-z0-9]", "", s.lower())
 
 
-def library_index(p, force=False, assets_only=True):
+def _candidate_norms(name):
+    low = name.lower()
+    stripped = _SUFFIX_RE.sub("", low)
+    out = [_norm(low)]
+    ns = _norm(stripped)
+    if ns and ns not in out:
+        out.append(ns)
+    return [k for k in out if k]
+
+
+def library_summary():
+    return {
+        "files": _LIB_CACHE.get("files", 0),
+        "count": len(_LIB_CACHE.get("index", {})),
+        "status": _LIB_CACHE.get("status", ""),
+    }
+
+
+def library_index(p, force=False, assets_only=False):
     root = bpy.path.abspath(p.model_lib)
     filt = p.model_filter.strip().lower()
     key = (root, filt, bool(assets_only))
@@ -41,18 +68,31 @@ def library_index(p, force=False, assets_only=True):
             except Exception:
                 continue
             nfiles += 1
-            per_file.append((os.path.relpath(full, root), sum(len(n) for _k, n in found)))
+            total_items = sum(len(n) for _k, n in found)
+            per_file.append((os.path.relpath(full, root), total_items))
             for kind, names in found:
                 for nm in names:
                     low = nm.lower()
                     if low in index and index[low][0] != full:
                         dups.add(low)
                     index.setdefault(low, (full, kind, nm))
+            # if a .blend contains a single prop under a generic name like Cube/Mesh, alias the file stem
+            file_stem = os.path.splitext(fn)[0].lower()
+            if file_stem not in index:
+                fallback_kind, fallback_names = found[0] if found[0][1] else found[1]
+                if len(fallback_names) == 1:
+                    index.setdefault(file_stem, (full, fallback_kind, fallback_names[0]))
 
     norm = {}
     for low in index:
-        norm.setdefault(_norm(low), low)
-    _LIB_CACHE.update(key=key, index=index, dups=dups, files=nfiles, per_file=per_file, norm=norm)
+        for nk in _candidate_norms(low):
+            norm.setdefault(nk, low)
+    status = "Indexed %d entries across %d .blend file%s" % (
+        len(index),
+        nfiles,
+        "" if nfiles == 1 else "s",
+    )
+    _LIB_CACHE.update(key=key, index=index, dups=dups, files=nfiles, per_file=per_file, norm=norm, status=status)
     return _LIB_CACHE
 
 
@@ -177,5 +217,6 @@ def place_models(op, context):
         msg += ". Details in 'HammerLink_model_report' (Text Editor)"
         if placed == 0:
             msg += ". Nothing matched; check the library folder or toggle 'Include non-asset objects'"
+    _LIB_CACHE["status"] = msg
     op.report({"INFO"}, msg)
     return {"FINISHED"}

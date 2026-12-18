@@ -105,6 +105,11 @@ def point_entity(ent, scale, col):
     for key in ("classname", "targetname", "model", "skin", "id"):
         if ent.get(key):
             obj[key] = ent.get(key)
+    if ent.get("skin") not in (None, "") and hasattr(obj, "hl_skin"):
+        try:
+            obj.hl_skin = max(0, int(float(ent.get("skin"))))
+        except (TypeError, ValueError):
+            pass
     col.objects.link(obj)
     return obj
 

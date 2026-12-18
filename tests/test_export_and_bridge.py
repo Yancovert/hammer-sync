@@ -51,6 +51,22 @@ class TestExportAndBridge(unittest.TestCase):
         self.assertIn("$staticprop", qc)
         self.assertIn("$concave", qc)
         self.assertIn("$mass 45", qc)
+        self.assertNotIn("$texturegroup", qc)
+
+        qc_skins = smd.qc_text(
+            "custom/crate",
+            "crate_ref",
+            None,
+            "models/custom/crate/",
+            "wood",
+            True,
+            False,
+            100.0,
+            skinfamilies=[["crate_red", "trim"], ["crate_blu", "trim"]],
+        )
+        self.assertIn('$texturegroup "skinfamilies"', qc_skins)
+        self.assertIn('{ "crate_red" "trim" }', qc_skins)
+        self.assertIn('{ "crate_blu" "trim" }', qc_skins)
 
     def test_analyze_smd_triangles_warnings(self):
         tri = (
@@ -155,21 +171,49 @@ class TestExportAndBridge(unittest.TestCase):
         self.assertTrue(any('12.25 20 0 "origin" "25 20 0"' in c for c in sess_half.sent))
         self.assertFalse(any(c.startswith("entity_create") for c in sess_half.sent))
 
-        # if entity is completely gone in hammer++ and absent from disk vmf, recreate on move and drop dead deletes
+        # if entity is completely gone in hammer++ (even if still in unsaved disk vmf), recreate on move/rotate and drop dead deletes
         stale_reg = {
             "id1": dict(half_reg["id1"], origin=[25.0, 20.0, 0.0]),
             "ghost": dict(half_reg["id1"], origin=[99.0, 99.0, 0.0]),
+        }
+        stale_saved = {
+            "__hl_ghost": [{"classname": "prop_static", "origin": (99.0, 99.0, 0.0)}],
         }
         sess_rec = _FakeSession(reject_cmds=("entity_delete prop_static 99 99 0", 'entity_set_keyvalue prop_static 25 20 0 "origin"'))
         ents_moved = [dict(ents[0], origin=(30.0, 40.0, 0.0))]
         with mock.patch.object(bridge_client, "open_session", return_value=sess_rec):
             upd2, del2, reg2, errs2 = bridge_client.apply_live_sync_batch(
-                "cp_test", 1, ents_moved, {}, stale_reg, deletions=("ghost",)
+                "cp_test", 1, ents_moved, stale_saved, stale_reg, deletions=("ghost",)
             )
         self.assertEqual((upd2, del2, errs2), (1, 0, []))
         self.assertNotIn("ghost", reg2)
         self.assertIn("entity_create prop_static 30 40 0", sess_rec.sent)
         self.assertEqual(reg2["id1"]["origin"], [30.0, 40.0, 0.0])
+
+        # rotating an unmoved entity that was undone/deleted in hammer++ also recreates instead of failing
+        class _MissingThenRecreatedSession(_FakeSession):
+            def __init__(self):
+                super().__init__()
+                self.recreated = False
+
+            def send(self, command):
+                self.sent.append(command)
+                if command.startswith("entity_create prop_static 30 40 0"):
+                    self.recreated = True
+                    return True, "OK"
+                if not self.recreated and command.startswith('entity_set_keyvalue prop_static 30 40 0 "angles"'):
+                    return False, "rejected"
+                return True, "OK"
+
+        sess_rot = _MissingThenRecreatedSession()
+        ents_rot = [dict(ents_moved[0], angles=(0.0, 90.0, 0.0))]
+        with mock.patch.object(bridge_client, "open_session", return_value=sess_rot):
+            upd3, del3, reg3, errs3 = bridge_client.apply_live_sync_batch(
+                "cp_test", 1, ents_rot, {}, reg2
+            )
+        self.assertEqual((upd3, del3, errs3), (1, 0, []))
+        self.assertIn("entity_create prop_static 30 40 0", sess_rot.sent)
+        self.assertEqual(reg3["id1"]["angles"], [0.0, 90.0, 0.0])
 
     def test_platform_paths_detection(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -5,7 +5,7 @@ import subprocess
 import uuid
 
 import bpy
-from bpy.props import BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, StringProperty
+from bpy.props import BoolProperty, BoolVectorProperty, EnumProperty, FloatProperty, FloatVectorProperty, IntProperty, PointerProperty, StringProperty
 from bpy_extras.io_utils import ImportHelper
 
 from . import bridge_client
@@ -69,6 +69,18 @@ def _active_fgd_class(context):
 class HammerLinkFgdItem(bpy.types.PropertyGroup):
     name: StringProperty()
     description: StringProperty()
+
+
+class HammerLinkMaterialSkin(bpy.types.PropertyGroup):
+    material: PointerProperty(
+        name="Material",
+        type=bpy.types.Material,
+        description="Blender material used for this alternate prop skin",
+    )
+    texture: StringProperty(
+        name="Texture",
+        description="Optional game texture path under materials/ (no extension) when not using a Blender material",
+    )
 
 
 class HammerLinkPrefs(bpy.types.AddonPreferences):
@@ -238,7 +250,7 @@ class HammerLinkSettings(bpy.types.PropertyGroup):
     auto_place: BoolProperty(name="Place models on import", default=True)
     scan_non_assets: BoolProperty(
         name="Include non-asset objects",
-        default=False,
+        default=True,
         description="Also match objects/collections in library .blend files that are not marked as Assets",
     )
     tag_classname: StringProperty(
@@ -340,8 +352,8 @@ class HAMMERLINK_OT_launch_hammerpp(bpy.types.Operator):
 
 class HAMMERLINK_OT_tag_entity(bpy.types.Operator):
     bl_idname = "hammerlink.tag_entity"
-    bl_label = "Tag Selected for Live Sync"
-    bl_description = "Mark selected meshes, lights, or empties for Hammer++ sync"
+    bl_label = "Link Selected to Hammer++ Sync"
+    bl_description = "Link selected meshes, lights, or empties so Hammer Link syncs them into Hammer++"
     bl_options = {"REGISTER", "UNDO"}
 
     mode: EnumProperty(
@@ -382,15 +394,15 @@ class HAMMERLINK_OT_tag_entity(bpy.types.Operator):
 
 class HAMMERLINK_OT_untag_entity(bpy.types.Operator):
     bl_idname = "hammerlink.untag_entity"
-    bl_label = "Untag Selected"
-    bl_description = "Remove Hammer Link sync tags from selected objects"
+    bl_label = "Unlink Selected"
+    bl_description = "Unlink selected objects from Hammer++ live sync (removes them from Hammer++ on next sync)"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         removed = 0
         for obj in context.selected_objects:
             changed = False
-            for k in ("hl_model", "hl_classname", "hl_brush", "hl_brush_material", "hammerlink_prop_id"):
+            for k in ("hl_model", "hl_classname", "hl_brush", "hl_brush_material", "hammerlink_prop_id", "hl_skin"):
                 if k in obj:
                     del obj[k]
                     changed = True
@@ -402,7 +414,7 @@ class HAMMERLINK_OT_untag_entity(bpy.types.Operator):
         s = context.scene.hammerlink
         if removed and s.auto_live_sync and s.send_mode == "LIVE":
             live_sync.schedule_auto_sync(s.live_debounce)
-        self.report({"INFO"}, "Untagged %d object(s)" % removed)
+        self.report({"INFO"}, "Unlinked %d object(s) from Hammer++ sync" % removed)
         return {"FINISHED"}
 
 
@@ -759,6 +771,39 @@ class HAMMERLINK_OT_place_models(bpy.types.Operator):
         return library.place_models(self, context)
 
 
+class HAMMERLINK_OT_add_material_skin(bpy.types.Operator):
+    bl_idname = "hammerlink.add_material_skin"
+    bl_label = "Add Skin Slot"
+    bl_description = "Add an alternate skin variant ($texturegroup) for this material"
+    bl_options = {"REGISTER", "UNDO"}
+
+    material_name: StringProperty()
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material_name)
+        if mat is None:
+            return {"CANCELLED"}
+        mat.hl_skins.add()
+        return {"FINISHED"}
+
+
+class HAMMERLINK_OT_remove_material_skin(bpy.types.Operator):
+    bl_idname = "hammerlink.remove_material_skin"
+    bl_label = "Remove Skin Slot"
+    bl_description = "Remove this alternate skin slot"
+    bl_options = {"REGISTER", "UNDO"}
+
+    material_name: StringProperty()
+    index: IntProperty(default=-1)
+
+    def execute(self, context):
+        mat = bpy.data.materials.get(self.material_name)
+        if mat is None or not (0 <= self.index < len(mat.hl_skins)):
+            return {"CANCELLED"}
+        mat.hl_skins.remove(self.index)
+        return {"FINISHED"}
+
+
 class HAMMERLINK_OT_scan_models(bpy.types.Operator):
     bl_idname = "hammerlink.scan_models"
     bl_label = "Rescan library"
@@ -769,7 +814,10 @@ class HAMMERLINK_OT_scan_models(bpy.types.Operator):
             self.report({"ERROR"}, "Set the model library folder first")
             return {"CANCELLED"}
         s = context.scene.hammerlink
-        c = library.library_index(p, force=True, assets_only=not s.scan_non_assets)
+        assets_only = not s.scan_non_assets
+        c = library.library_index(p, force=True, assets_only=assets_only)
+        if not c["index"] and assets_only:
+            c = library.library_index(p, force=True, assets_only=False)
         self.report(
             {"INFO"},
             "Library: %d models in %d .blend files (%d names appear in more than one file)"
@@ -844,7 +892,7 @@ class HAMMERLINK_PT_send(bpy.types.Panel):
             col.prop(s, "instance_file")
 
         tag_box = layout.box()
-        tag_box.label(text="Entity & Brush Tagging", icon="OBJECT_DATA")
+        tag_box.label(text="Link Objects to Hammer++", icon="OBJECT_DATA")
         row = tag_box.row(align=True)
         if hasattr(context.scene, "hammerlink_fgd_classes") and len(context.scene.hammerlink_fgd_classes) > 0:
             row.prop_search(s, "tag_classname", context.scene, "hammerlink_fgd_classes", text="Class")
@@ -854,11 +902,11 @@ class HAMMERLINK_PT_send(bpy.types.Panel):
         row.operator("hammerlink.load_fgd", text="", icon="FILE_REFRESH")
 
         row_t = tag_box.row(align=True)
-        op = row_t.operator("hammerlink.tag_entity", text="Tag Entity / Prop", icon="ADD")
+        op = row_t.operator("hammerlink.tag_entity", text="Sync as Entity / Prop", icon="ADD")
         op.mode = "AUTO"
-        op_b = row_t.operator("hammerlink.tag_entity", text="Tag Brush", icon="MESH_CUBE")
+        op_b = row_t.operator("hammerlink.tag_entity", text="Sync as Brush", icon="MESH_CUBE")
         op_b.mode = "BRUSH"
-        tag_box.operator("hammerlink.untag_entity", text="Untag Selected", icon="X")
+        tag_box.operator("hammerlink.untag_entity", text="Unlink Selected", icon="X")
 
         ob = context.active_object
         if ob is not None:
@@ -866,6 +914,7 @@ class HAMMERLINK_PT_send(bpy.types.Panel):
                 tag_box.label(text="Active class: %s" % ob["hl_classname"], icon="INFO")
             if "hl_model" in ob:
                 tag_box.prop(ob, '["hl_model"]', text="Model")
+                tag_box.prop(ob, "hl_skin", text="Skin")
                 if live_sync.is_object_uncompiled(ob, context):
                     tag_box.label(text="Uncompiled .mdl - use Compile & Sync below", icon="ERROR")
             if ob.get("hl_brush"):
@@ -945,7 +994,9 @@ class HAMMERLINK_PT_export(bpy.types.Panel):
                 material = slot.material
                 if material and material.name not in seen:
                     seen.add(material.name)
-                    mats.prop(material, "hl_texture", text=material.name)
+                    m_row = mats.row(align=True)
+                    m_row.prop(material, "hl_texture", text=material.name)
+                    m_row.operator("hammerlink.add_material_skin", text="", icon="ADD").material_name = material.name
                     tex_error = material.get("hammerlink_texture_error", "")
                     if tex_error:
                         mats.label(text=tex_error[:110], icon="ERROR")
@@ -954,6 +1005,14 @@ class HAMMERLINK_PT_export(bpy.types.Panel):
                         if img is not None:
                             prefix = "Loaded: " if material.hl_texture else "Uses image: "
                             mats.label(text=prefix + img.name, icon="IMAGE_DATA")
+                    for sk_idx, sk in enumerate(getattr(material, "hl_skins", ())):
+                        s_row = mats.row(align=True)
+                        s_row.prop(sk, "material", text="Skin %d" % (sk_idx + 1))
+                        if sk.material is None:
+                            s_row.prop(sk, "texture", text="")
+                        op_rm = s_row.operator("hammerlink.remove_material_skin", text="", icon="X")
+                        op_rm.material_name = material.name
+                        op_rm.index = sk_idx
         if objs and not seen:
             mats.label(text="Give the mesh a material to set its texture")
 
@@ -1002,6 +1061,7 @@ class HAMMERLINK_PT_models(bpy.types.Panel):
     def draw(self, context):
         s = context.scene.hammerlink
         col = self.layout.column(align=True)
+        col.label(text="Swap imported VMF props with .blend assets", icon="INFO")
         p = hl_ctx.addon_prefs(context)
         if p:
             col.prop(p, "model_lib")
@@ -1011,6 +1071,9 @@ class HAMMERLINK_PT_models(bpy.types.Panel):
         col.prop(s, "model_scale")
         col.prop(s, "auto_place")
         col.prop(s, "scan_non_assets")
+        summary = library.library_summary()
+        if summary.get("status"):
+            col.label(text=summary["status"][:96])
         row = self.layout.row(align=True)
         row.operator("hammerlink.place_models", text="Place models")
         row.operator("hammerlink.scan_models", text="Rescan")
@@ -1018,6 +1081,7 @@ class HAMMERLINK_PT_models(bpy.types.Panel):
 
 CLASSES = (
     HammerLinkFgdItem,
+    HammerLinkMaterialSkin,
     HammerLinkPrefs,
     HammerLinkSettings,
     HAMMERLINK_OT_detect_tools,
@@ -1041,6 +1105,8 @@ CLASSES = (
     HAMMERLINK_OT_reset_sync_cache,
     HAMMERLINK_OT_place_models,
     HAMMERLINK_OT_scan_models,
+    HAMMERLINK_OT_add_material_skin,
+    HAMMERLINK_OT_remove_material_skin,
     HAMMERLINK_PT_panel,
     HAMMERLINK_PT_send,
     HAMMERLINK_PT_export,
