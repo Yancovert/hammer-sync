@@ -2,7 +2,7 @@
 
 ## 0.8.0 (2026-12-18)
 
-- Fix 3D prop rotation matrix math (+180deg studiomdl alignment), add multi-skin () material export and entity Skin picker, and improve Prop Models library matching.
+- Fix 3D prop rotation matrix math (+180deg studiomdl alignment), add multi-skin ($texturegroup) export and entity Skin picker, decompose Concave collision meshes into smooth convex hulls, improve Prop Models matching, clarify Hammer++ link buttons, and harden live-sync delete/recreate recovery.
 ## 0.7.2 (2026-12-18)
 
 - Simplify tagging/export UI, fix Move/Delete rejection recovery across Hammer++ .5 rounding boundaries, and separate duplicate Shift+D prop IDs.

@@ -58,7 +58,7 @@ def qc_text(model, ref, phys, cdmaterials, surfaceprop, static, concave, mass, s
     if phys:
         lines += ['$collisionmodel "%s" {' % phys]
         if concave:
-            lines += ["\t$concave", "\t$maxconvexpieces 16"]
+            lines += ["\t$concave", "\t$maxconvexpieces 32"]
         lines += ["\t$mass %g" % mass, "}"]
     return "\n".join(lines) + "\n"
 
@@ -74,7 +74,12 @@ def analyze_smd_triangles(tris, label):
     seen, duplicates, degenerate = set(), 0, 0
     for _mat, verts in tris:
         coords = [tuple(round(float(c), 6) for c in v[0]) for v in verts]
-        key = tuple(sorted(coords))
+        # preserve winding so adjacent opposite-facing $concave hulls don't flag as dupes
+        key = min(
+            (coords[0], coords[1], coords[2]),
+            (coords[1], coords[2], coords[0]),
+            (coords[2], coords[0], coords[1]),
+        )
         if key in seen:
             duplicates += 1
         else:

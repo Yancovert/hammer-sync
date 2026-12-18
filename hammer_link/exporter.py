@@ -5,13 +5,52 @@ import os
 
 import bmesh
 import bpy
-from mathutils import Euler
+from mathutils import Euler, Vector
 
 from . import brush_sync
 from . import context as hl_ctx
 from . import materials
 from . import platform_paths
 from . import smd
+
+
+def _connected_vert_islands(bm):
+    """Return lists of connected vertices (with faces) for each mesh island."""
+    visited = set()
+    components = []
+    for v in bm.verts:
+        if v in visited or not v.link_faces:
+            continue
+        comp = set()
+        stack = [v]
+        while stack:
+            cur = stack.pop()
+            if cur in visited:
+                continue
+            visited.add(cur)
+            comp.add(cur)
+            for e in cur.link_edges:
+                ov = e.other_vert(cur)
+                if ov not in visited:
+                    stack.append(ov)
+        if len(comp) >= 4:
+            components.append(comp)
+    return components
+
+
+def _mesh_island_count(context, obj):
+    dg = context.evaluated_depsgraph_get()
+    ob_eval = obj.evaluated_get(dg)
+    me = ob_eval.to_mesh()
+    bm = bmesh.new()
+    try:
+        bm.from_mesh(me)
+        return len(_connected_vert_islands(bm))
+    except Exception:
+        return 1
+    finally:
+        bm.free()
+        ob_eval.to_mesh_clear()
 
 
 def mesh_is_convex(context, obj, tolerance=1e-6):
@@ -30,11 +69,16 @@ def mesh_is_convex(context, obj, tolerance=1e-6):
         ob_eval.to_mesh_clear()
 
 
-def mesh_triangles(context, obj, scale, ref_inv, export_rotation):
+def mesh_triangles(context, obj, scale, ref_inv, export_rotation, smooth_islands=False):
     """Extract evaluated triangles relative to ref_inv with export transforms applied."""
     ob_eval = obj.evaluated_get(context.evaluated_depsgraph_get())
     me = ob_eval.to_mesh()
     try:
+        if smooth_islands:
+            # studiomdl groups $concave hulls by shared (pos, smooth normal) vertices per island
+            for poly in me.polygons:
+                poly.use_smooth = True
+            me.update()
         if hasattr(me, "calc_normals_split"):
             me.calc_normals_split()
         me.calc_loop_triangles()
@@ -51,7 +95,10 @@ def mesh_triangles(context, obj, scale, ref_inv, export_rotation):
             verts = []
             for li in tri.loops:
                 co = export_rotation @ (m @ me.vertices[me.loops[li].vertex_index].co)
-                raw = me.corner_normals[li].vector if use_corner else me.loops[li].normal
+                if smooth_islands:
+                    raw = me.vertices[me.loops[li].vertex_index].normal
+                else:
+                    raw = me.corner_normals[li].vector if use_corner else me.loops[li].normal
                 n = (export_rotation @ (nm @ raw)).normalized()
                 uv = tuple(uv_layer[li].uv) if uv_layer else (0.0, 0.0)
                 verts.append(((co[0] * scale, co[1] * scale, co[2] * scale), tuple(n), uv))
@@ -59,6 +106,266 @@ def mesh_triangles(context, obj, scale, ref_inv, export_rotation):
         return tris
     finally:
         ob_eval.to_mesh_clear()
+
+
+def _hull_from_points(points, min_extent=0.0):
+    if len(points) < 4:
+        return None
+    bm = bmesh.new()
+    for p in points:
+        bm.verts.new(p)
+    res = bmesh.ops.convex_hull(bm, input=bm.verts)
+    unused = list({
+        g for g in res.get("geom_interior", []) + res.get("geom_unused", [])
+        if isinstance(g, bmesh.types.BMVert) and g.is_valid
+    })
+    if unused:
+        bmesh.ops.delete(bm, geom=unused, context="VERTS")
+    if len(bm.faces) < 4:
+        bm.free()
+        return None
+    bmesh.ops.dissolve_limit(bm, angle_limit=math.radians(1.0), verts=bm.verts, edges=bm.edges)
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    if len(bm.faces) < 4 or bm.calc_volume() <= 1e-9:
+        bm.free()
+        return None
+    if min_extent > 0.0:
+        # reject paper-thin 2d sliver hulls that trigger studiomdl 2d warnings
+        min_w = min(
+            max((v.co - f.verts[0].co).dot(-f.normal) for v in bm.verts)
+            for f in bm.faces
+        )
+        if min_w <= min_extent:
+            bm.free()
+            return None
+    return bm
+
+
+def _hull_concavity(piece_bm, hull):
+    """Measure deepest inward vertex/face deviation from a convex hull."""
+    hull_planes = [(f.verts[0].co.copy(), f.normal.copy()) for f in hull.faces]
+    if not hull_planes:
+        return 0.0, None, None
+    samples = [v.co.copy() for v in piece_bm.verts]
+    samples.extend(f.calc_center_median() for f in piece_bm.faces)
+    if len(samples) > 400:
+        step = max(1, len(samples) // 400)
+        samples = samples[::step]
+    max_depth = 0.0
+    deepest_pt = None
+    deepest_n = None
+    for pt in samples:
+        best_face_d = None
+        best_face_n = None
+        for p0, n in hull_planes:
+            d = (p0 - pt).dot(n)
+            if best_face_d is None or d < best_face_d:
+                best_face_d = d
+                best_face_n = n
+        if best_face_d is not None and best_face_d > max_depth:
+            max_depth = best_face_d
+            deepest_pt = pt
+            deepest_n = best_face_n
+    return max_depth, deepest_pt, deepest_n
+
+
+def _clip_bm_half(src_bm, plane_co, plane_no, keep_lower, coplanar_eps):
+    """Split a bmesh along a plane and drop coplanar walls belonging to the other half."""
+    tmp = src_bm.copy()
+    try:
+        geom = list(tmp.verts) + list(tmp.edges) + list(tmp.faces)
+        bmesh.ops.bisect_plane(
+            tmp,
+            geom=geom,
+            dist=coplanar_eps * 0.25,
+            plane_co=tuple(plane_co),
+            plane_no=tuple(plane_no),
+            clear_inner=not keep_lower,
+            clear_outer=keep_lower,
+        )
+        # drop faces lying strictly on the cut plane so adjacent walls never leak corners across the cut
+        sign = -1.0 if keep_lower else 1.0
+        drop_faces = [
+            f for f in tmp.faces
+            if (f.calc_center_median() - plane_co).dot(plane_no) * sign <= coplanar_eps
+        ]
+        if drop_faces:
+            bmesh.ops.delete(tmp, geom=drop_faces, context="FACES")
+        orphan_verts = [v for v in tmp.verts if not v.link_faces]
+        if orphan_verts:
+            bmesh.ops.delete(tmp, geom=orphan_verts, context="VERTS")
+        if len(tmp.faces) < 3 or len(tmp.verts) < 4:
+            tmp.free()
+            return None
+        return tmp
+    except Exception:
+        tmp.free()
+        return None
+
+
+def _candidate_cut_planes(piece_bm, deepest_pt, deepest_n, diag):
+    pts = [v.co for v in piece_bm.verts]
+    axes = [
+        Vector((1.0, 0.0, 0.0)),
+        Vector((0.0, 1.0, 0.0)),
+        Vector((0.0, 0.0, 1.0)),
+        Vector((1.0, 1.0, 0.0)).normalized(),
+        Vector((1.0, -1.0, 0.0)).normalized(),
+        Vector((1.0, 0.0, 1.0)).normalized(),
+        Vector((1.0, 0.0, -1.0)).normalized(),
+        Vector((0.0, 1.0, 1.0)).normalized(),
+        Vector((0.0, 1.0, -1.0)).normalized(),
+    ]
+    if deepest_n is not None and deepest_n.length_squared > 1e-8:
+        axes.append(deepest_n.normalized())
+
+    margin = max(1e-5, diag * 0.01)
+    planes = []
+    seen = set()
+    for n in axes:
+        projs = [p.dot(n) for p in pts]
+        pmin, pmax = min(projs), max(projs)
+        span = pmax - pmin
+        if span <= margin * 3.0:
+            continue
+        cuts = [pmin + span * t for t in (0.25, 0.5, 0.75)]
+        if deepest_pt is not None:
+            dp = deepest_pt.dot(n)
+            if pmin + margin < dp < pmax - margin:
+                cuts.append(dp)
+        for cut in cuts:
+            key = (round(n.x, 3), round(n.y, 3), round(n.z, 3), round(cut / max(span, 1e-6), 3))
+            if key in seen:
+                continue
+            seen.add(key)
+            planes.append((n * cut, n, span))
+    return planes
+
+
+def _split_convex_hulls(src_bm, max_pieces=24):
+    """Split each connected component of src_bm into solid convex hulls using worst-first BSP."""
+    # split disconnected sub-meshes first so separate solids don't bridge into one giant hull
+    islands = []
+    for comp_verts in _connected_vert_islands(src_bm):
+        comp_faces = {f for cv in comp_verts for f in cv.link_faces}
+        if len(comp_faces) < 3:
+            continue
+        island_bm = bmesh.new()
+        vmap = {cv: island_bm.verts.new(cv.co) for cv in comp_verts}
+        for cf in comp_faces:
+            try:
+                island_bm.faces.new([vmap[cv] for cv in cf.verts])
+            except ValueError:
+                pass
+        if len(island_bm.faces) >= 3:
+            islands.append(island_bm)
+        else:
+            island_bm.free()
+
+    if not islands:
+        return []
+
+    root_pts = [v.co for v in src_bm.verts]
+    lo_all = [min(p[i] for p in root_pts) for i in range(3)]
+    hi_all = [max(p[i] for p in root_pts) for i in range(3)]
+    diag = math.sqrt(sum((hi_all[i] - lo_all[i]) ** 2 for i in range(3)))
+    eps = max(1e-5, diag * 1e-4)
+    min_extent = max(1e-4, diag * 0.002)
+    concavity_tol = max(1e-3, diag * 0.025)
+
+    nodes = []
+    for ibm in islands:
+        hull = _hull_from_points([v.co for v in ibm.verts], min_extent=min_extent)
+        if hull is None:
+            ibm.free()
+            continue
+        vol = max(0.0, hull.calc_volume())
+        depth, dp, dn = _hull_concavity(ibm, hull)
+        nodes.append({"bm": ibm, "hull": hull, "vol": vol, "depth": depth, "dp": dp, "dn": dn})
+
+    while len(nodes) < max_pieces:
+        # pick the piece with deepest inward deviation above tolerance
+        worst_idx = -1
+        worst_score = concavity_tol
+        for idx, nd in enumerate(nodes):
+            if nd["depth"] > worst_score:
+                worst_score = nd["depth"]
+                worst_idx = idx
+        if worst_idx < 0:
+            break
+
+        target = nodes[worst_idx]
+        best_split = None
+        best_key = None
+        candidates = _candidate_cut_planes(target["bm"], target["dp"], target["dn"], diag)
+        for p_co, p_no, _span in candidates:
+            bm_a = _clip_bm_half(target["bm"], p_co, p_no, True, eps)
+            if bm_a is None:
+                continue
+            ha = _hull_from_points([v.co for v in bm_a.verts], min_extent=min_extent)
+            if ha is None:
+                bm_a.free()
+                continue
+            bm_b = _clip_bm_half(target["bm"], p_co, p_no, False, eps)
+            if bm_b is None:
+                ha.free()
+                bm_a.free()
+                continue
+            hb = _hull_from_points([v.co for v in bm_b.verts], min_extent=min_extent)
+            if hb is None:
+                ha.free()
+                bm_a.free()
+                bm_b.free()
+                continue
+
+            va = max(0.0, ha.calc_volume())
+            vb = max(0.0, hb.calc_volume())
+            da, dpa, dna = _hull_concavity(bm_a, ha)
+            db, dpb, dnb = _hull_concavity(bm_b, hb)
+            max_child_d = max(da, db)
+            vol_ratio = (va + vb) / max(target["vol"], 1e-9)
+            balance = min(va, vb) / max(max(va, vb), 1e-9)
+            # slash hull volume first; when a shape needs multiple cuts (rings/bowls), cut the longest balanced axis before thin slices
+            score_key = (
+                round(vol_ratio, 2),
+                -round(_span / max(diag, 1e-6), 3),
+                -round(balance, 2),
+                round(max_child_d / max(diag, 1e-6), 3),
+            )
+            if best_key is None or score_key < best_key:
+                if best_split is not None:
+                    for item in best_split:
+                        item["bm"].free()
+                        item["hull"].free()
+                best_key = score_key
+                best_split = (
+                    {"bm": bm_a, "hull": ha, "vol": va, "depth": da, "dp": dpa, "dn": dna},
+                    {"bm": bm_b, "hull": hb, "vol": vb, "depth": db, "dp": dpb, "dn": dnb},
+                )
+            else:
+                bm_a.free()
+                ha.free()
+                bm_b.free()
+                hb.free()
+
+        if best_split is None:
+            # cannot split further without degenerate thin shards; freeze this leaf
+            target["depth"] = 0.0
+            continue
+
+        # require the split to reduce either volume excess or concavity depth on at least one side
+        sa, sb = best_split
+        target["bm"].free()
+        target["hull"].free()
+        nodes.pop(worst_idx)
+        nodes.append(sa)
+        nodes.append(sb)
+
+    out_hulls = []
+    for nd in nodes:
+        nd["bm"].free()
+        out_hulls.append(nd["hull"])
+    return out_hulls
 
 
 def make_collision_mesh(op, context, shape):
@@ -74,25 +381,44 @@ def make_collision_mesh(op, context, shape):
     bm = bmesh.new()
     pts = []
     if shape == "CONCAVE":
-        for o in sel:
-            ev = o.evaluated_get(dg)
-            me = ev.to_mesh()
-            try:
-                transform = inv @ ev.matrix_world
-                new_verts = [bm.verts.new(transform @ v.co) for v in me.vertices]
-                bm.verts.ensure_lookup_table()
-                for poly in me.polygons:
-                    face_verts = [new_verts[i] for i in poly.vertices]
-                    if len(face_verts) >= 3:
-                        try:
-                            bm.faces.new(face_verts)
-                        except ValueError:
-                            pass
-            finally:
-                ev.to_mesh_clear()
-        if len(bm.verts) < 3 or not bm.faces:
+        raw_bm = bmesh.new()
+        try:
+            for o in sel:
+                ev = o.evaluated_get(dg)
+                me = ev.to_mesh()
+                try:
+                    transform = inv @ ev.matrix_world
+                    new_verts = [raw_bm.verts.new(transform @ v.co) for v in me.vertices]
+                    raw_bm.verts.ensure_lookup_table()
+                    for poly in me.polygons:
+                        face_verts = [new_verts[i] for i in poly.vertices]
+                        if len(face_verts) >= 3:
+                            try:
+                                raw_bm.faces.new(face_verts)
+                            except ValueError:
+                                pass
+                finally:
+                    ev.to_mesh_clear()
+            if len(raw_bm.verts) < 4 or not raw_bm.faces:
+                bm.free()
+                op.report({"ERROR"}, "Selected meshes have no usable faces")
+                return {"CANCELLED"}
+            pieces = _split_convex_hulls(raw_bm, max_pieces=24)
+        finally:
+            raw_bm.free()
+
+        for piece in pieces:
+            vmap = {v: bm.verts.new(v.co) for v in piece.verts}
+            for f in piece.faces:
+                try:
+                    nf = bm.faces.new([vmap[v] for v in f.verts])
+                    nf.smooth = True
+                except ValueError:
+                    pass
+            piece.free()
+        if not bm.faces:
             bm.free()
-            op.report({"ERROR"}, "Selected meshes have no usable faces")
+            op.report({"ERROR"}, "Could not build concave collision hulls from mesh")
             return {"CANCELLED"}
     else:
         for o in sel:
@@ -257,13 +583,16 @@ def export_model(op, context, do_compile=True, auto_hull=False):
     use_concave = False
     phys_tris = []
     if phys_name:
-        phys_tris = [t for o in phys for t in mesh_triangles(context, o, eff_scale, ref_inv, export_rotation)]
+        phys_tris = [t for o in phys for t in mesh_triangles(context, o, eff_scale, ref_inv, export_rotation, smooth_islands=True)]
         if not phys_tris:
             op.report({"ERROR"}, "The *_phys collision mesh has no exportable faces")
             return {"CANCELLED"}
         with open(os.path.join(out_dir, phys_name + ".smd"), "w", newline="\n") as f:
             f.write(smd.smd_text(phys_tris))
-        use_concave = not all(mesh_is_convex(context, o) for o in phys)
+        use_concave = (len(phys) > 1) or any(
+            (_mesh_island_count(context, o) > 1) or (not mesh_is_convex(context, o))
+            for o in phys
+        )
 
     ver_str = ".".join(str(x) for x in hl_ctx.ADDON_VERSION)
     diagnostic_lines = [

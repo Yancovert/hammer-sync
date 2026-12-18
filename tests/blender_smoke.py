@@ -148,12 +148,16 @@ def main():
             l_obj.select_set(True)
             bpy.context.view_layer.objects.active = l_obj
             assert bpy.ops.hammerlink.make_collision(shape="CONCAVE") == {"FINISHED"}
+            l_phys = bpy.data.objects["SmokeConcave_phys"]
+            assert exporter._mesh_island_count(bpy.context, l_phys) >= 2
+            assert exporter.mesh_is_convex(bpy.context, l_phys) is False
             work_dir = os.path.join(tmp, "export")
             s.work_dir = work_dir
             s.model_path = "custom/smoke_concave"
             assert bpy.ops.hammerlink.export_model(compile=False) == {"FINISHED"}
             qc_concave = open(os.path.join(work_dir, "smoke_concave", "smoke_concave.qc"), "r", encoding="utf-8").read()
             assert "$concave" in qc_concave
+            assert "$maxconvexpieces 32" in qc_concave
 
             # brush blockout live func_instance export (convex cube + concave warning)
             bpy.ops.object.select_all(action="DESELECT")

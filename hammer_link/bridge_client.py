@@ -350,16 +350,23 @@ def apply_live_sync_batch(
             targetname = HL_PREFIX + prop_id
             saved_matches = saved_entities.get(targetname, [])
             del_cls = rec["classname"]
-            del_org = tuple(rec["origin"])
+            attempts = []
             if len(saved_matches) == 1:
                 del_cls = saved_matches[0]["classname"] or del_cls
-                del_org = tuple(saved_matches[0]["origin"])
-            ok, msg = _delete_with_fallback(sess, del_cls, del_org)
+                attempts.append((del_cls, tuple(saved_matches[0]["origin"])))
+            rec_org = tuple(rec["origin"])
+            if (rec["classname"], rec_org) not in attempts:
+                attempts.append((rec["classname"], rec_org))
+            ok, msg = False, "not found"
+            for cls_cand, org_cand in attempts:
+                ok, msg = _delete_with_fallback(sess, cls_cand, org_cand)
+                if ok:
+                    break
             if ok:
                 new_registry.pop(prop_id, None)
                 deleted += 1
-            elif not saved_matches:
-                # entity is gone from both hammer++ memory and saved vmf; stop retrying dead id
+            elif not saved_matches or "reject" in str(msg).lower():
+                # entity is already gone from hammer++ memory (even if disk vmf isn't saved yet); drop dead id
                 new_registry.pop(prop_id, None)
             else:
                 errors.append("Delete failed for %s (%s)" % (prop_id[:8], msg))
@@ -486,20 +493,26 @@ def apply_live_sync_batch(
             if prev_angles is None or _rounded_vec(prev_angles) != _rounded_vec(ang_now):
                 ok, msg, locator = _send_kv_with_fallback(sess, classname, locator, "angles", xyz_text(ang_now))
                 if not ok:
-                    errors.append("Angle update rejected for %s (%s)" % (ent.get("label", prop_id), msg))
-                    continue
+                    ok_r, err_r = _create_entity_at_now()
+                    if not ok_r:
+                        errors.append("Angle update rejected for %s (%s)" % (ent.get("label", prop_id), err_r or msg))
+                        continue
+                    recreate_needed = True
 
-            prev_kv = saved_state.get("props", {}) if saved_state is not None else (rec.get("extra_kv", {}) if rec else {})
-            kv_failed = False
-            for k, v in extra_kv.items():
-                if str(prev_kv.get(k, "")) != str(v):
-                    ok, msg, locator = _send_kv_with_fallback(sess, classname, locator, k, v)
-                    if not ok:
-                        errors.append("Keyvalue %s rejected for %s (%s)" % (k, ent.get("label", prop_id), msg))
-                        kv_failed = True
-                        break
-            if kv_failed:
-                continue
+            if not recreate_needed:
+                prev_kv = saved_state.get("props", {}) if saved_state is not None else (rec.get("extra_kv", {}) if rec else {})
+                kv_failed = False
+                for k, v in extra_kv.items():
+                    if str(prev_kv.get(k, "")) != str(v):
+                        ok, msg, locator = _send_kv_with_fallback(sess, classname, locator, k, v)
+                        if not ok:
+                            ok_r, err_r = _create_entity_at_now()
+                            if not ok_r:
+                                errors.append("Keyvalue %s rejected for %s (%s)" % (k, ent.get("label", prop_id), err_r or msg))
+                                kv_failed = True
+                            break
+                if kv_failed:
+                    continue
 
             new_registry[prop_id] = {
                 "classname": classname,

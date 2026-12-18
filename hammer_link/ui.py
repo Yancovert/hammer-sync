@@ -352,8 +352,8 @@ class HAMMERLINK_OT_launch_hammerpp(bpy.types.Operator):
 
 class HAMMERLINK_OT_tag_entity(bpy.types.Operator):
     bl_idname = "hammerlink.tag_entity"
-    bl_label = "Tag Selected for Live Sync"
-    bl_description = "Mark selected meshes, lights, or empties for Hammer++ sync"
+    bl_label = "Link Selected to Hammer++ Sync"
+    bl_description = "Link selected meshes, lights, or empties so Hammer Link syncs them into Hammer++"
     bl_options = {"REGISTER", "UNDO"}
 
     mode: EnumProperty(
@@ -394,15 +394,15 @@ class HAMMERLINK_OT_tag_entity(bpy.types.Operator):
 
 class HAMMERLINK_OT_untag_entity(bpy.types.Operator):
     bl_idname = "hammerlink.untag_entity"
-    bl_label = "Untag Selected"
-    bl_description = "Remove Hammer Link sync tags from selected objects"
+    bl_label = "Unlink Selected"
+    bl_description = "Unlink selected objects from Hammer++ live sync (removes them from Hammer++ on next sync)"
     bl_options = {"REGISTER", "UNDO"}
 
     def execute(self, context):
         removed = 0
         for obj in context.selected_objects:
             changed = False
-            for k in ("hl_model", "hl_classname", "hl_brush", "hl_brush_material", "hammerlink_prop_id"):
+            for k in ("hl_model", "hl_classname", "hl_brush", "hl_brush_material", "hammerlink_prop_id", "hl_skin"):
                 if k in obj:
                     del obj[k]
                     changed = True
@@ -414,7 +414,7 @@ class HAMMERLINK_OT_untag_entity(bpy.types.Operator):
         s = context.scene.hammerlink
         if removed and s.auto_live_sync and s.send_mode == "LIVE":
             live_sync.schedule_auto_sync(s.live_debounce)
-        self.report({"INFO"}, "Untagged %d object(s)" % removed)
+        self.report({"INFO"}, "Unlinked %d object(s) from Hammer++ sync" % removed)
         return {"FINISHED"}
 
 
@@ -892,7 +892,7 @@ class HAMMERLINK_PT_send(bpy.types.Panel):
             col.prop(s, "instance_file")
 
         tag_box = layout.box()
-        tag_box.label(text="Entity & Brush Tagging", icon="OBJECT_DATA")
+        tag_box.label(text="Link Objects to Hammer++", icon="OBJECT_DATA")
         row = tag_box.row(align=True)
         if hasattr(context.scene, "hammerlink_fgd_classes") and len(context.scene.hammerlink_fgd_classes) > 0:
             row.prop_search(s, "tag_classname", context.scene, "hammerlink_fgd_classes", text="Class")
@@ -902,11 +902,11 @@ class HAMMERLINK_PT_send(bpy.types.Panel):
         row.operator("hammerlink.load_fgd", text="", icon="FILE_REFRESH")
 
         row_t = tag_box.row(align=True)
-        op = row_t.operator("hammerlink.tag_entity", text="Tag Entity / Prop", icon="ADD")
+        op = row_t.operator("hammerlink.tag_entity", text="Sync as Entity / Prop", icon="ADD")
         op.mode = "AUTO"
-        op_b = row_t.operator("hammerlink.tag_entity", text="Tag Brush", icon="MESH_CUBE")
+        op_b = row_t.operator("hammerlink.tag_entity", text="Sync as Brush", icon="MESH_CUBE")
         op_b.mode = "BRUSH"
-        tag_box.operator("hammerlink.untag_entity", text="Untag Selected", icon="X")
+        tag_box.operator("hammerlink.untag_entity", text="Unlink Selected", icon="X")
 
         ob = context.active_object
         if ob is not None:
