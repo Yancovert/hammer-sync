@@ -14,7 +14,7 @@ class TestDiscordNotify(unittest.TestCase):
 
     def test_push_ci_release_use_components_v2(self):
         env = {
-            "GITHUB_REPOSITORY": "ruthHS/hammer-porter",
+            "GITHUB_REPOSITORY": "Yancovert/hammer-sync",
             "GITHUB_SERVER_URL": "https://github.com",
             "GITHUB_SHA": "abcdef1234567",
             "GITHUB_REF": "refs/heads/development",
@@ -26,7 +26,7 @@ class TestDiscordNotify(unittest.TestCase):
             {
                 "ref": "refs/heads/development",
                 "pusher": {"name": "Yancovert"},
-                "compare": "https://github.com/ruthHS/hammer-porter/compare/a...b",
+                "compare": "https://github.com/Yancovert/hammer-sync/compare/a...b",
                 "commits": [{"id": "1234567890", "message": "feat: add live bridge"}],
             },
             env,

@@ -14,7 +14,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BLENDER_VER: "4.5.18"
-      GIT_DEFAULT_HASH: "sha256"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -70,3 +69,52 @@ jobs:
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
         run: python3 scripts/notify_discord.py --kind ci --status "${{ job.status }}"
+
+  publish-rolling:
+    needs: verify
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/development')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 1
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: hammer_link-zip
+          path: dist
+
+      - name: Prepare rolling release zip and move tag
+        id: meta
+        run: |
+          ZIP_SRC="$(ls dist/hammer_link-*.zip | head -n 1)"
+          if [ "${{ github.ref }}" = "refs/heads/main" ]; then
+            TAG="main-build"
+            TITLE="Hammer Link (main)"
+            ASSET="dist/hammer_link-main.zip"
+          else
+            TAG="indev"
+            TITLE="Hammer Link (indev)"
+            ASSET="dist/hammer_link-indev.zip"
+          fi
+          cp "$ZIP_SRC" "$ASSET"
+          # move non-v* rolling tag without triggering release.yml (v*) or ci.yml (branches)
+          git tag -f "$TAG" "$GITHUB_SHA"
+          git push -f origin "refs/tags/${TAG}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "title=${TITLE}" >> "$GITHUB_OUTPUT"
+          echo "asset=${ASSET}" >> "$GITHUB_OUTPUT"
+
+      - name: Update rolling GitHub release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.title }}
+          body: "Rolling CI build from `${{ github.ref_name }}` (`${{ github.sha }}`)."
+          prerelease: true
+          make_latest: "false"
+          overwrite_files: true
+          fail_on_unmatched_files: true
+          files: ${{ steps.meta.outputs.asset }}

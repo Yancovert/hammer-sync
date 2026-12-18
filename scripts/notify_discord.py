@@ -63,7 +63,7 @@ def _run_url(env):
 
 
 def build_event_payload(event_name, event, env, kind="auto", status="", tag="", version="", zip_name="", release_notes=""):
-    repo = env.get("GITHUB_REPOSITORY", "hammer-porter")
+    repo = env.get("GITHUB_REPOSITORY", "hammer-sync")
     srv = env.get("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
     repo_url = f"{srv}/{repo}"
 
@@ -133,7 +133,7 @@ def send_webhook(webhook_url, payload):
         data=data,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "HammerPorter-GitHubBot/1.0",
+            "User-Agent": "HammerSync-GitHubBot/1.0",
         },
         method="POST",
     )

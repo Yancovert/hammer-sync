@@ -19,7 +19,6 @@ jobs:
     runs-on: ubuntu-latest
     env:
       BLENDER_VER: "4.5.18"
-      GIT_DEFAULT_HASH: "sha256"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -82,6 +81,10 @@ jobs:
           print(m.group(1).strip() if m else f"Hammer Link {ver} release.")
           PY
 
+      - name: Prepare latest release zip
+        run: |
+          cp "dist/hammer_link-${{ steps.meta.outputs.version }}.zip" dist/hammer_link.zip
+
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v3
         with:
@@ -89,8 +92,10 @@ jobs:
           name: Hammer Link ${{ steps.meta.outputs.tag }}
           body_path: /tmp/release_notes.md
           prerelease: ${{ steps.meta.outputs.prerelease }}
+          make_latest: ${{ steps.meta.outputs.prerelease == 'true' && 'false' || 'true' }}
           files: |
             dist/hammer_link-${{ steps.meta.outputs.version }}.zip
+            dist/hammer_link.zip
 
       - name: Notify Discord on release
         env:
